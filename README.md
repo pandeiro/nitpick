@@ -1,6 +1,6 @@
 # Nitpick
 
-![Serene Hellscape of Social Media](/logo.png)
+![Calming Chaos of Social Media](/logo.jpg)
 
 <p align="center">
   <strong>
