@@ -1,5 +1,32 @@
 # Changelog
 
+## [2026-09-12] — Block AI crawlers before they cost Twitter API calls
+
+### Problem
+
+Single-session pool (`/.health` showed 1 session) means any crawler surge
+across profile/status/search/RSS pages can exhaust the 15-minute Twitter
+rate-limit window, starving the feed refresher until the feed cache expires
+entirely (observed: zero `nitpick:feed:*` keys in Redis). The Meta-crawler
+nginx `444` block was the precedent; AI crawlers (GPTBot, ClaudeBot, Qwen,
+Kimi, CCBot, Amazonbot, … — ~1.6k hits/day each) had no equivalent guard,
+and `robots.txt` alone doesn't stop non-compliant bots.
+
+### Fix
+
+- New `src/bots.nim`: `isCrawlerBot()` UA matcher (specific tokens only —
+  never generic "bot", so Twitterbot link previews and uptime monitors keep
+  working) plus `blockCrawlers` / `blockCrawlersJson` route templates that
+  403 before any Twitter API call is made.
+- Wired into all API-costly routes: profile (`/@name`), status + history,
+  search, lists, all RSS feeds, and the JSON profile branch in `nitter.nim`.
+- Explicit AI-crawler stanzas in `public/robots.txt` for compliant bots.
+- `tests/test_bots.nim` covers crawler + human + monitor UAs.
+
+ Vuln scanners (GCP IPs probing wp-config/actuator paths) were verified to
+ only hit dead backends (502s) and never reach the app — junk paths 404
+ before any API call, so no guard needed there.
+
 ## [2026-06-13] — Single-session feed refresher resilience
 
 ### Problem

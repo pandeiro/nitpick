@@ -4,7 +4,7 @@ import strutils, uri, json
 import jester
 
 import router_utils
-import ".."/[query, types, api, formatters, redis_cache, json_api]
+import ".."/[query, types, api, formatters, redis_cache, json_api, bots]
 import ../views/[general, search]
 
 include "../views/opensearch.nimf"
@@ -14,6 +14,7 @@ export search
 proc createSearchRouter*(cfg: Config) =
   router search:
     get "/search/?":
+      blockCrawlers(cfg)
       let q = @"q"
       if q.len > 500:
         let acceptJson = acceptJson()

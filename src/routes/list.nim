@@ -6,7 +6,7 @@ import json
 import jester
 
 import router_utils
-import ".."/[types, redis_cache, api, json_api]
+import ".."/[types, redis_cache, api, json_api, bots]
 import ../views/[general, timeline, list]
 
 template respList*(list, timeline, title, vnode: typed) =
@@ -69,6 +69,7 @@ proc createListRouter*(cfg: Config) =
       cond '.' notin @"name"
       cond @"name" != "i"
       cond @"slug" != "memberships"
+      blockCrawlers(cfg)
       let
         slug = decodeUrl(@"slug")
         list = await getCachedList(@"name", slug)
@@ -78,6 +79,7 @@ proc createListRouter*(cfg: Config) =
 
     get "/i/lists/@id/?":
       cond '.' notin @"id"
+      blockCrawlers(cfg)
       let
         prefs = requestPrefs()
         list = await getCachedList(id=(@"id"))
@@ -97,6 +99,7 @@ proc createListRouter*(cfg: Config) =
 
     get "/i/lists/@id/members":
       cond '.' notin @"id"
+      blockCrawlers(cfg)
       let
         prefs = requestPrefs()
         list = await getCachedList(id=(@"id"))

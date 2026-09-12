@@ -4,7 +4,7 @@ import asyncdispatch, strutils, sequtils, uri, options, sugar
 import jester, karax/vdom
 
 import router_utils
-import ".."/[types, formatters, api, redis_cache, json_api]
+import ".."/[types, formatters, api, redis_cache, json_api, bots]
 import ../views/[general, status]
 
 export uri, sequtils, options, sugar
@@ -28,6 +28,7 @@ proc createStatusRouter*(cfg: Config) =
   router status:
     get "/@name/status/@id/?":
       cond '.' notin @"name"
+      blockCrawlers(cfg)
       let id = @"id"
 
       if id.len > 19 or id.any(c => not c.isDigit):
@@ -89,6 +90,7 @@ proc createStatusRouter*(cfg: Config) =
 
     get "/@name/status/@id/history/?":
       cond '.' notin @"name"
+      blockCrawlers(cfg)
       let id = @"id"
 
       if id.len > 19 or id.any(c => not c.isDigit):

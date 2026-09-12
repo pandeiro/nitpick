@@ -6,7 +6,7 @@ import karax/[karaxdsl, vdom]
 
 import jester
 
-import types, config, prefs, formatters, redis_cache, http_pool, auth, apiutils, feed
+import types, config, prefs, formatters, redis_cache, http_pool, auth, apiutils, feed, bots
 import views/[general, about, timeline]
 import json_api
 import routes/[
@@ -143,6 +143,7 @@ routes:
           respJson emptyTimelineJson()
       
       if path notin ["/stats"] and (path.startsWith("/@") or (path.len > 1 and path[1] != 'i' and '/' notin path[1..^1])):
+        blockCrawlersJson()
         let 
           name = if path.startsWith("/@"): path[2..^1] else: path[1..^1]
           tab = @"tab"

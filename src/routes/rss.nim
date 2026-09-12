@@ -4,6 +4,7 @@ import asyncdispatch, tables, times, hashes, uri
 import jester
 
 import router_utils, timeline
+import ".."/bots
 import ../query
 
 include "../views/rss.nimf"
@@ -60,6 +61,7 @@ template respRss*(rss, page) =
 proc createRssRouter*(cfg: Config) =
   router rss:
     get "/search/rss":
+      blockCrawlers(cfg)
       if not cfg.enableRSSSearch:
         resp Http403, showError("RSS feed is disabled", cfg)
       if @"q".len > 200:
@@ -88,6 +90,7 @@ proc createRssRouter*(cfg: Config) =
 
     get "/@name/rss":
       cond '.' notin @"name"
+      blockCrawlers(cfg)
       if not cfg.enableRSSUserTweets:
         resp Http403, showError("RSS feed is disabled", cfg)
       let
@@ -107,6 +110,7 @@ proc createRssRouter*(cfg: Config) =
     get "/@name/@tab/rss":
       cond '.' notin @"name"
       cond @"tab" in ["with_replies", "media", "search"]
+      blockCrawlers(cfg)
       let rssEnabled = case @"tab"
         of "with_replies": cfg.enableRSSUserReplies
         of "media": cfg.enableRSSUserMedia
@@ -141,6 +145,7 @@ proc createRssRouter*(cfg: Config) =
 
     get "/@name/lists/@slug/rss":
       cond @"name" != "i"
+      blockCrawlers(cfg)
       if not cfg.enableRSSList:
         resp Http403, showError("RSS feed is disabled", cfg)
       let
@@ -158,6 +163,7 @@ proc createRssRouter*(cfg: Config) =
         redirect(url)
 
     get "/i/lists/@id/rss":
+      blockCrawlers(cfg)
       if not cfg.enableRSSList:
         resp Http403, showError("RSS feed is disabled", cfg)
       let

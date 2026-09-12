@@ -3,7 +3,7 @@ import asyncdispatch, strutils, sequtils, uri, options, times
 import jester, karax/vdom
 
 import router_utils
-import ".."/[types, redis_cache, formatters, query, api]
+import ".."/[types, redis_cache, formatters, query, api, bots]
 import ../views/[general, profile, timeline, status, search]
 
 export vdom
@@ -126,6 +126,7 @@ proc createTimelineRouter*(cfg: Config) =
       cond @"name" notin ["pic", "gif", "video", "search", "settings", "login", "intent", "i", "following", "pinned", "pin", "unpin", "stats"]
       cond @"name".allCharsInSet({'a'..'z', 'A'..'Z', '0'..'9', '_', ','})
       cond @"tab" in ["with_replies", "media", "search", ""]
+      blockCrawlers(cfg)
       let
         prefs = requestPrefs()
         after = getCursor()
