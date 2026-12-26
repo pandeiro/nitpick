@@ -1,5 +1,33 @@
 # Changelog
 
+## [2026-12-26] — Detect a restricted session instead of silently blanking feeds
+
+### Problem
+
+At 17:13 UTC the only account session stopped returning timeline data. That
+followed a burst of requests that ran the same `sessions.jsonl` from a second
+IP (a local dev instance whose refresher fired on startup). Every fetch came
+back as a successful, empty timeline: nothing was logged, `/.health` stayed
+green, and the refresher kept sending ~570 requests/hour on the flagged
+account. All `nitpick:feed:*` keys expired an hour later and every feed went
+blank.
+
+### Fix
+
+- `fetch` now reads the response's `errors` array. The old check called
+  `getError` on the response object, which only handles arrays, so it never
+  fired. Unknown or unhandled codes are logged; token/lock errors invalidate
+  the session.
+- The refresher counts chunks where every fetch succeeds but returns no
+  tweets. It logs a warning, backs off exponentially up to 8× the interval,
+  and `/.health` returns 503 (with a `feed_refresher` block) after 3 in a row.
+- The refresher waits one interval before its first chunk, so restarts and
+  local runs don't send a burst of requests.
+- Feed keys and the tweets the refresher ingests now live 24 hours instead
+  of 1, so an outage shows a stale feed rather than an empty one.
+- The container healthcheck uses `wget` (the image has no `curl`), so
+  "unhealthy" now means something.
+
 ## [2026-09-12] — Block AI crawlers before they cost Twitter API calls
 
 ### Problem
