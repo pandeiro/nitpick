@@ -55,7 +55,7 @@ The chronological feed (`src/feed.nim`) fetches tweets from followed users via T
 - Results are merged and deduplicated before caching
 
 **Redis Accumulation:**
-- Global feed cached in Redis with 60-minute TTL
+- Feeds cached in Redis with a 24-hour TTL; tweets ingested by the refresher share that TTL, so feeds survive a refresher outage
 - Each request accumulates new tweets into the existing cache
 - Deduplicates by tweet ID, keeps latest 1000 tweets sorted chronologically
 - Key: `nitpick:feed:global` (see `src/redis_cache.nim`)

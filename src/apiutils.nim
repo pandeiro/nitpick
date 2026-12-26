@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 import httpclient, asyncdispatch, options, strutils, uri, times, math, tables, logging
 import jsony, packedjson, zippy, oauth1
-import types, auth, consts, parserutils, http_pool, tid
+import types, auth, consts, http_pool, tid
 import experimental/types/common
 
 const
@@ -14,6 +14,16 @@ var
   pool: HttpPool
   disableTid: bool
   apiProxy: string
+
+proc firstError(js: JsonNode): tuple[code: int, message: string] =
+  let errs = js{"errors"}
+  if errs.kind != JArray or errs.len == 0:
+    return (0, "")
+  (errs[0]{"code"}.getInt, errs[0]{"message"}.getStr)
+
+proc toError(code: int): Error =
+  if code >= ord(Error.low) and code <= ord(Error.high): Error(code)
+  else: null
 
 proc setDisableTid*(disable: bool) =
   disableTid = disable
@@ -185,12 +195,19 @@ proc fetch*(req: ApiReq): Future[JsonNode] {.async.} =
         echo resp.status, ": ", body, " --- url: ", url
         result = newJNull()
 
-      let error = result.getError
-      if error != null and error notin errorsToSkip:
-        echo "Fetch error, API: ", url.path, ", error: ", error
-        if error in {expiredToken, badToken, locked}:
-          invalidate(session)
-          raise rateLimitError()
+      let (code, message) = result.firstError
+      if code != 0:
+        let err = code.toError
+        if err == null or err notin errorsToSkip:
+          error "Fetch error, API: ", url.path, ", code: ", code, ", message: ", message
+        let data = result{"data"}
+        if data.kind != JObject or data.len == 0:
+          if err in {expiredToken, badToken, locked}:
+            invalidate(session)
+            raise rateLimitError()
+          elif err == rateLimited:
+            setLimited(session, req)
+            raise rateLimitError()
 
 proc fetchRaw*(req: ApiReq): Future[string] {.async.} =
   retry:

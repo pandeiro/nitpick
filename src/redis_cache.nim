@@ -7,6 +7,7 @@ import types, api
 const
   redisNil = "\0\0"
   baseCacheTime = 60 * 60
+  feedCacheTime* = 24 * 60 * 60
 
 var
   pool: RedisPool
@@ -96,13 +97,16 @@ proc cache*(data: User) {.async.} =
   pool.withAcquire(r):
     dawait r.setEx(name.userKey, baseCacheTime, compress(toFlatty(data)))
 
-proc cache*(data: Tweet) {.async.} =
+proc cache*(data: Tweet; ttl = baseCacheTime) {.async.} =
   if data.isNil or data.id == 0: return
-  await setEx(data.id.tweetKey, baseCacheTime, compress(toFlatty(data)))
+  let key = data.id.tweetKey
+  pool.withAcquire(r):
+    if (await r.ttl(key)) <= ttl:
+      dawait r.setEx(key, ttl, compress(toFlatty(data)))
 
-proc cache*(tweets: seq[Tweet]) {.async.} =
+proc cache*(tweets: seq[Tweet]; ttl = baseCacheTime) {.async.} =
   for tweet in tweets:
-    await cache(tweet)
+    await cache(tweet, ttl)
 
 proc cacheThreads*(threads: seq[seq[Tweet]]) {.async.} =
   for thread in threads:
@@ -447,7 +451,7 @@ proc updateListFeed*(name: string; newTweets: seq[Tweet]) {.async.} =
 
   feed.lastUpdated = getTime().toUnix()
 
-  await setEx(listFeedKey(name), 3600, compress(toFlatty(feed)))
+  await setEx(listFeedKey(name), feedCacheTime, compress(toFlatty(feed)))
 
 proc clearListFeed*(name: string) {.async.} =
   pool.withAcquire(r):

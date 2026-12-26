@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-import asyncdispatch, options, logging, strutils, tables, random, json
+import asyncdispatch, options, logging, strutils, tables, random, json, times
 import types, api, redis_cache
 
 proc extractTweets(timeline: Timeline): seq[Tweet] =
@@ -9,8 +9,35 @@ proc extractTweets(timeline: Timeline): seq[Tweet] =
 
 const refreshBatchSize = 3
 const chunksPerCycle = 3
+const maxBackoffMultiplier = 8
+const unhealthyEmptyChunks = 3
 
 var skipCounters = initTable[string, int]()  # module-level: consecutive failures per user
+var consecutiveEmptyChunks = 0
+var lastIngestAt: int64 = 0
+var lastLoopAt: int64 = 0
+var refreshIntervalSeconds = 0
+
+proc backoffMultiplier(): int =
+  if consecutiveEmptyChunks >= 3: maxBackoffMultiplier
+  else: 1 shl consecutiveEmptyChunks
+
+proc refresherStalled(): bool =
+  refreshIntervalSeconds > 0 and
+    getTime().toUnix() - lastLoopAt > refreshIntervalSeconds * (backoffMultiplier() + 2)
+
+proc refresherHealthy*(): bool =
+  consecutiveEmptyChunks < unhealthyEmptyChunks and not refresherStalled()
+
+proc getRefresherHealth*(): JsonNode =
+  %*{
+    "healthy": refresherHealthy(),
+    "stalled": refresherStalled(),
+    "consecutive_empty_chunks": consecutiveEmptyChunks,
+    "backoff_multiplier": backoffMultiplier(),
+    "last_ingest_at": lastIngestAt,
+    "last_loop_at": lastLoopAt
+  }
 
 proc chunked*[T](s: openArray[T]; chunkSize: int): seq[seq[T]] =
   ## Splits a sequence into fixed-size chunks. The last chunk may be smaller.
@@ -37,8 +64,9 @@ proc getAllUsers*(): Future[seq[string]] {.async.} =
   for user in users.keys:
     result.add user
 
-proc refreshUserChunk(users: seq[string]) {.async.} =
+proc refreshUserChunk(users: seq[string]): Future[tuple[fetched, ingested: int]] {.async.} =
   ## Fetch timelines for a chunk of users and update their respective lists.
+  ## Returns how many timelines were fetched without error and how many tweets they held.
   if users.len == 0:
     return
 
@@ -66,6 +94,8 @@ proc refreshUserChunk(users: seq[string]) {.async.} =
         let profile = await fut
         userTweets = profile.tweets.extractTweets()
         skipCounters.del(batchUsers[i])
+        inc result.fetched
+        result.ingested += userTweets.len
       except CatchableError as e:
         skipCounters[batchUsers[i]] = skipCounters.getOrDefault(batchUsers[i], 0) + 1
         let failures = skipCounters[batchUsers[i]]
@@ -77,7 +107,7 @@ proc refreshUserChunk(users: seq[string]) {.async.} =
         continue
 
       if userTweets.len > 0:
-        await cache(userTweets)
+        await cache(userTweets, feedCacheTime)
         let lists = await getUserLists(batchUsers[i])
         for listName in lists:
           await updateListFeed(listName, userTweets)
@@ -88,7 +118,7 @@ proc refreshUserChunk(users: seq[string]) {.async.} =
 proc refreshAllLists*() {.async.} =
   ## Refresh all follow lists. (Maintained for backward compatibility.)
   let users = await getAllUsers()
-  await refreshUserChunk(users)
+  discard await refreshUserChunk(users)
 
 proc getSkipCounters*(): Table[string, int] =
   skipCounters
@@ -101,41 +131,59 @@ proc getSkipCountersJson*(): JsonNode =
 proc startFeedRefresher*(intervalSeconds: int) {.async.} =
   ## Background loop: round-robin through all users in 3 chunks, shuffling each cycle.
   ## No initial burst — the first chunk runs after the first sleep interval.
+  ## Chunks that yield no tweets (failed, skipped, or empty fetches; a restricted
+  ## session looks like this) back off exponentially, up to maxBackoffMultiplier intervals.
+  refreshIntervalSeconds = intervalSeconds
+  lastLoopAt = getTime().toUnix()
   var users: seq[string] = @[]
   var chunkIndex = 0
   var chunks: seq[seq[string]] = @[]
 
   while true:
-    if users.len == 0 or chunkIndex >= chunksPerCycle:
-      # Decay skip counters from the previous full cycle
-      if skipCounters.len > 0:
-        for user, count in skipCounters.mpairs:
-          if count >= 3:
-            skipCounters[user] = count - 1
+    await sleepAsync(intervalSeconds * 1000 * backoffMultiplier())
+    lastLoopAt = getTime().toUnix()
 
-      users = await getAllUsers()
-      if users.len == 0:
-        info "[feed-refresher] No users to refresh, waiting..."
-        await sleepAsync(intervalSeconds * 1000)
-        continue
+    try:
+      if users.len == 0 or chunkIndex >= chunks.len:
+        # Decay skip counters from the previous full cycle
+        if skipCounters.len > 0:
+          for user, count in skipCounters.mpairs:
+            if count >= 3:
+              skipCounters[user] = count - 1
 
-      users.shuffle()
-      let chunkSize = max(1, (users.len + chunksPerCycle - 1) div chunksPerCycle)
-      chunks = users.chunked(chunkSize)
-      chunkIndex = 0
-      info "[feed-refresher] Full cycle complete. Reshuffled ", users.len, " users into ", chunks.len, " chunks."
+        users = await getAllUsers()
+        if users.len == 0:
+          info "[feed-refresher] No users to refresh, waiting..."
+          continue
 
-    let chunk = chunks[chunkIndex]
-    info "[feed-refresher] Refreshing chunk ", chunkIndex + 1, " of ", chunks.len, " (", chunk.len, " users)"
-    await refreshUserChunk(chunk)
+        users.shuffle()
+        let chunkSize = max(1, (users.len + chunksPerCycle - 1) div chunksPerCycle)
+        chunks = users.chunked(chunkSize)
+        chunkIndex = 0
+        info "[feed-refresher] Full cycle complete. Reshuffled ", users.len, " users into ", chunks.len, " chunks."
 
-    chunkIndex += 1
-    if chunkIndex >= chunksPerCycle:
-      info "[feed-refresher] All chunks processed. Starting new cycle."
-    else:
-      info "[feed-refresher] Chunk ", chunkIndex, " complete. Waiting for next cycle."
+      let chunk = chunks[chunkIndex]
+      chunkIndex += 1
+      info "[feed-refresher] Refreshing chunk ", chunkIndex, " of ", chunks.len, " (", chunk.len, " users)"
+      let (fetched, ingested) = await refreshUserChunk(chunk)
+      if ingested > 0:
+        consecutiveEmptyChunks = 0
+        lastIngestAt = getTime().toUnix()
+      else:
+        inc consecutiveEmptyChunks
+        warn "[feed-refresher] Chunk of ", chunk.len, " users yielded no tweets (", fetched,
+          " fetched without error; ", consecutiveEmptyChunks, " empty chunks in a row); ",
+          "session may be restricted. Backing off to ", backoffMultiplier(), "x interval."
+        discard await incrStatsCounter("nitpick:stats:empty_chunks")
 
-    await sleepAsync(intervalSeconds * 1000)
+      if chunkIndex >= chunks.len:
+        info "[feed-refresher] All chunks processed. Starting new cycle."
+      else:
+        info "[feed-refresher] Chunk ", chunkIndex, " complete. Waiting for next cycle."
+    except CatchableError as e:
+      inc consecutiveEmptyChunks
+      warn "[feed-refresher] Refresh iteration failed (", consecutiveEmptyChunks,
+        " empty chunks in a row): ", e.msg
 
 proc fetchFeed*(following: seq[string]; prefs: Prefs; cursor = "";
                 strategy = "Sampling"; listName = "default"): Future[Timeline] {.async.} =
