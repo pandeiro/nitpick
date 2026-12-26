@@ -16,15 +16,20 @@ blank.
 
 - `fetch` now reads the response's `errors` array. The old check called
   `getError` on the response object, which only handles arrays, so it never
-  fired. Unknown or unhandled codes are logged; token/lock errors invalidate
-  the session.
-- The refresher counts chunks where every fetch succeeds but returns no
-  tweets. It logs a warning, backs off exponentially up to 8× the interval,
-  and `/.health` returns 503 (with a `feed_refresher` block) after 3 in a row.
+  fired. Unknown or unhandled codes are logged. When the response carries no
+  data, token/lock errors invalidate the session and rate-limit errors mark
+  it limited.
+- The refresher counts chunks that yield no tweets (empty, failed, or
+  skipped fetches, or an iteration that threw). It logs a warning and backs
+  off exponentially up to 8× the interval. An iteration error no longer
+  kills the loop, and a chunk index past the end no longer crashes small
+  follow sets. `/.health` gains a `feed_refresher` block and returns 503
+  after 3 empty chunks in a row or when the loop stalls.
 - The refresher waits one interval before its first chunk, so restarts and
   local runs don't send a burst of requests.
 - Feed keys and the tweets the refresher ingests now live 24 hours instead
-  of 1, so an outage shows a stale feed rather than an empty one.
+  of 1, so an outage shows a stale feed rather than an empty one. Caching a
+  tweet never shortens a longer TTL it already has.
 - The container healthcheck uses `wget` (the image has no `curl`), so
   "unhealthy" now means something.
 

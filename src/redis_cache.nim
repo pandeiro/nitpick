@@ -99,7 +99,10 @@ proc cache*(data: User) {.async.} =
 
 proc cache*(data: Tweet; ttl = baseCacheTime) {.async.} =
   if data.isNil or data.id == 0: return
-  await setEx(data.id.tweetKey, ttl, compress(toFlatty(data)))
+  let key = data.id.tweetKey
+  pool.withAcquire(r):
+    if (await r.ttl(key)) <= ttl:
+      dawait r.setEx(key, ttl, compress(toFlatty(data)))
 
 proc cache*(tweets: seq[Tweet]; ttl = baseCacheTime) {.async.} =
   for tweet in tweets:

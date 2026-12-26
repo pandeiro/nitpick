@@ -200,9 +200,14 @@ proc fetch*(req: ApiReq): Future[JsonNode] {.async.} =
         let err = code.toError
         if err == null or err notin errorsToSkip:
           error "Fetch error, API: ", url.path, ", code: ", code, ", message: ", message
-        if err in {expiredToken, badToken, locked}:
-          invalidate(session)
-          raise rateLimitError()
+        let data = result{"data"}
+        if data.kind != JObject or data.len == 0:
+          if err in {expiredToken, badToken, locked}:
+            invalidate(session)
+            raise rateLimitError()
+          elif err == rateLimited:
+            setLimited(session, req)
+            raise rateLimitError()
 
 proc fetchRaw*(req: ApiReq): Future[string] {.async.} =
   retry:
