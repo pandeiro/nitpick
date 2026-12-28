@@ -87,7 +87,7 @@ proc renderSearchPanel*(query: Query): VNode =
           genNumberInput("min_faves", "", query.minLikes, "Number...", autofocus=false)
 
 proc renderTweetSearch*(results: Timeline; prefs: Prefs; path: string;
-                        pinned=none(Tweet)): VNode =
+                        pinned: Option[Tweet] = none(Tweet)): VNode =
   let query = results.query
   buildHtml(tdiv(class="timeline-container")):
     if query.fromUser.len > 1:

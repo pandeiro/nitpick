@@ -1,5 +1,23 @@
 # Changelog
 
+## [2026-12-28] — Fix "Load more" on list feeds and misread timeline fields
+
+### Problem
+
+`views/timeline.nim` and `views/search.nim` were compiled with a different
+memory layout for `Option[Tweet]` than the rest of the app. Arguments passed
+after `pinned` to `renderTimelineTweets` were read from the wrong place:
+`listName` arrived empty, so "Load more" on a list feed linked back to the
+default feed. Tweet fields after `retweet` (such as `pinned`, `replyId`,
+`threadId`) were read at the wrong offsets in those two views.
+
+### Change
+
+- Declare the `pinned` parameter as `Option[Tweet]` explicitly, so every
+  module uses the same layout.
+- CI compiles to C and fails if any struct is laid out differently in two
+  modules (`tools/check_c_layouts.py`).
+
 ## [2026-12-27] — Nitpick Editions: three scheduled fetches a day instead of polling
 
 ### Problem

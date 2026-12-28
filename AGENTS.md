@@ -26,6 +26,7 @@ Or use the full path to mise binaries:
 ## Tests
 
 - **Editions unit tests**: `mise exec -- nim r --mm:refc --nimcache:/tmp/nc_refc tests/test_editions.nim` (sets its own `TZ`)
+- **C layout check**: `mise exec -- nim c --compileOnly -d:danger --mm:refc --nimcache:/tmp/nc src/nitter.nim && python3 tools/check_c_layouts.py /tmp/nc`. Nim can emit two layouts for `Option[Tweet]` (it is instantiated inside `Tweet`'s own recursive definition); a proc whose parameter type is inferred from `none(Tweet)` gets the other one and misreads every argument after it. Always write `pinned: Option[Tweet] = none(Tweet)`, never `pinned=none(Tweet)`.
 - Never point a local instance at real sessions. For end-to-end checks use fake sessions and `apiProxy` pointing at a local fake API.
 
 ## Typecheck After Changes

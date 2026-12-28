@@ -37,6 +37,11 @@ jobs:
       - name: Run unit tests
         run: nim r --hints:off --mm:refc tests/test_editions.nim
 
+      - name: Check C struct layouts agree across modules
+        run: |
+          nim c --hints:off --compileOnly -d:danger --mm:refc --nimcache:nimcache src/nitter.nim
+          python3 tools/check_c_layouts.py nimcache
+
   build-test:
     name: Build and test
     runs-on: buildjet-2vcpu-ubuntu-2204

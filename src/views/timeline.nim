@@ -105,7 +105,7 @@ proc renderFeedHeader*(results: Timeline; listName = "default"): VNode =
       text "console.log('[feed:" & displayName & "] Showing tweets from " & $results.sampledCount & "/" & $results.followingCount & " followed users. Last updated: " & formatTime(results.lastUpdated) & "');"
 
 proc renderTimelineTweets*(results: Timeline; prefs: Prefs; path: string;
-                           pinned=none(Tweet); listName = "default";
+                           pinned: Option[Tweet] = none(Tweet); listName = "default";
                            newIds: seq[int64] = @[]): VNode =
   buildHtml(tdiv(class="timeline")):
     if results.followingCount > 0:
