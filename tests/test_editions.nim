@@ -1,5 +1,10 @@
-import std/[unittest, times, sets, tables, options, os, strutils]
+import std/[unittest, times, sets, tables, options, os, strutils, json]
+from std/unicode import validateUtf8
 import ../src/[types, editions_core, llm]
+
+proc tzset() {.importc, header: "<time.h>".}
+putEnv("TZ", "America/New_York")
+tzset()
 
 proc utcTime(y, mo, d, h, mi: int): Time =
   dateTime(y, Month(mo), d, h, mi, 0, zone = utc()).toTime
@@ -36,6 +41,22 @@ suite "schedule":
     check slotName(18) == "evening"
     check editionId(utcTime(2026, 11, 1, 13, 30)) == "2026-11-01-0830"
 
+  test "previous target steps back across days":
+    check previousTarget(utcTime(2026, 6, 11, 12, 30), times) == utcTime(2026, 6, 11, 12, 30)
+    check previousTarget(utcTime(2026, 6, 11, 12, 29), times) == utcTime(2026, 6, 10, 22, 0)
+
+  test "an edition is overdue once the grace after a missed slot passes":
+    let
+      slot = utcTime(2026, 6, 11, 16, 0)
+      since = utcTime(2026, 6, 11, 10, 0).toUnix
+      before = utcTime(2026, 6, 11, 12, 30).toUnix
+    check not editionOverdue(slot + initDuration(minutes = 59), times, 3600, before, since)
+    check editionOverdue(slot + initDuration(minutes = 61), times, 3600, before, since)
+    check not editionOverdue(slot + initDuration(minutes = 61), times, 3600, slot.toUnix, since)
+    check editionOverdue(slot + initDuration(minutes = 61), times, 3600, 0, since)
+    check not editionOverdue(slot + initDuration(minutes = 61), times, 3600, 0,
+                             (slot + initDuration(minutes = 1)).toUnix)
+
   test "start time subtracts duration, buffer and jitter":
     let est = estimatedDuration(10, 15, 40, 1.0)
     check est == 275
@@ -45,13 +66,46 @@ suite "schedule":
 suite "sessions":
   let ring = @[11'i64, 22, 33]
 
-  test "assignment is stable and falls back to the next healthy session":
+  test "assignment is stable and case-insensitive":
     let primary = assignSession("someuser", ring, initHashSet[int64]())
     check primary == assignSession("SomeUser", ring, initHashSet[int64]())
-    let idx = ring.find(primary)
-    let fallback = assignSession("someuser", ring, [primary].toHashSet)
-    check fallback == ring[(idx + 1) mod ring.len]
+    check primary in ring
     check assignSession("someuser", ring, ring.toHashSet) == 0
+
+  test "a benched session's users spread over the others; the rest stay put":
+    var users: seq[string]
+    for i in 0 ..< 300:
+      users.add "user" & $i
+    let benched = [22'i64].toHashSet
+    var moved = initTable[int64, int]()
+    for u in users:
+      let before = assignSession(u, ring, initHashSet[int64]())
+      let after = assignSession(u, ring, benched)
+      check after != 22
+      if before == 22:
+        moved[after] = moved.getOrDefault(after) + 1
+      else:
+        check after == before
+    check moved.len == 2
+    for id, n in moved:
+      check n >= 20
+
+  test "soft failures strike only when several accounts in a row return nothing":
+    var t: SoftTracker
+    check t.recordSoft("a", 3).len == 0
+    check t.recordSoft("b", 3).len == 0
+    check t.confirmSoft() == @["a", "b"]
+    check t.recordSoft("c", 3).len == 0
+    check t.recordSoft("d", 3).len == 0
+    check t.recordSoft("e", 3) == @["c", "d", "e"]
+    check t.confirmSoft().len == 0
+
+  test "only API and network errors count against a session":
+    check isSessionFault(newException(RateLimitError, ""))
+    check isSessionFault(newException(NoSessionsError, ""))
+    check isSessionFault(newException(OSError, ""))
+    check not isSessionFault(newException(ValueError, ""))
+    check not isSessionFault(newException(IOError, "redis"))
 
 suite "fetching":
   test "probe delta to pages":
@@ -68,6 +122,12 @@ suite "fetching":
     check isCaughtUp(900, 900, true)
     check not isCaughtUp(901, 900, true)
     check isCaughtUp(901, 900, false)
+
+  test "snowflake ids map to and from unix time":
+    let t = 1_800_000_000'i64
+    check snowflakeTime(snowflakeAt(t)) == t
+    check snowflakeAt(t + 1) > snowflakeAt(t)
+    check snowflakeTime(2000000000100100058'i64) > 1_600_000_000
 
 suite "feed merge":
   test "merges, dedupes, orders ties by id and pages with a cursor":
@@ -97,6 +157,12 @@ suite "stats":
     check back.missing == @["x"]
     check back.topics[0].tweetIds == @["1"]
     check parseEdition("not json").id == ""
+
+  test "editions saved before new fields were added still load":
+    let back = parseEdition("""{"id":"2026-11-01-0830","slot":"morning","status":"complete"}""")
+    check back.id == "2026-11-01-0830"
+    check back.skipped == 0
+    check back.unavailable.len == 0
 
 suite "llm":
   test "retweets of the same tweet collapse into one line":
@@ -132,3 +198,21 @@ suite "llm":
     check topics[0].tweetIds == @["1", "2"]
     check topics[0].continuing
     expect ValueError: discard validateTopics("no json here", authors)
+
+  test "chat responses without choices raise instead of crashing":
+    expect ValueError: discard chatContent("""{"error":{"message":"quota"}}""")
+    expect ValueError: discard chatContent("""{"choices":[]}""")
+    expect ValueError: discard chatContent("""{"choices":[{"message":{}}]}""")
+    expect ValueError: discard chatContent("""[1,2]""")
+    expect JsonParsingError: discard chatContent("<html>")
+    check chatContent("""{"choices":[{"message":{"content":"hi"}}]}""") == "hi"
+
+  test "truncation keeps multi-byte text valid":
+    let persian = "سلام دنیا، این یک توییت طولانی است"
+    let clipped = clipRunes(persian, 7)
+    check validateUtf8(clipped) == -1
+    check clipped == "سلام دن…"
+    var t = tweet(1, "a")
+    t.text = repeat("ی", 500)
+    let input = buildLlmInput(@[LlmItem(tweet: t, score: 1)], 10_000)
+    check validateUtf8(input.text) == -1

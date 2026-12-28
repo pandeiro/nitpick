@@ -27,8 +27,15 @@ Answer with JSON only, no prose, in this shape:
 Use only ids from the input. Set "continuing" to true when a topic continues one from the previous edition summary; include such topics only if there is something new."""
 
 proc clip(s: string; n: int): string =
-  let flat = s.replace('\n', ' ').replace('|', '/')
-  if flat.len <= n: flat else: flat[0 ..< n] & "…"
+  s.replace('\n', ' ').replace('|', '/').clipRunes(n)
+
+proc chatContent*(body: string): string =
+  let choices = parseJson(body){"choices"}.getElems
+  if choices.len == 0:
+    raise newException(ValueError, "no choices in LLM response: " & body.clip(300))
+  result = choices[0]{"message", "content"}.getStr
+  if result.len == 0:
+    raise newException(ValueError, "empty LLM message")
 
 proc buildLlmInput*(items: seq[LlmItem]; maxTokens: int): LlmInput =
   var groups: seq[Group]
@@ -133,8 +140,7 @@ proc requestTopics*(cfg: Config; input: LlmInput; previous, sessionId: string): 
     let text = await resp.body
     if not resp.code.is2xx:
       raise newException(IOError, "LLM request failed: " & resp.status & " " & text.clip(300))
-    let content = parseJson(text){"choices"}[0]{"message"}{"content"}.getStr
-    result = validateTopics(content, input.authors)
+    result = validateTopics(chatContent(text), input.authors)
   finally:
     client.close()
 

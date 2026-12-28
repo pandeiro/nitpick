@@ -64,7 +64,7 @@ point of failure.
 | D11 | Switchover | Hard switch: the 15-minute refresher is deleted, not run in parallel |
 | D12 | Page cap | At most 3 pages (about 60 tweets) per account per edition; anything beyond that is flagged as "capped" |
 | D13 | Overview dismissal | Stored per browser (localStorage), keyed by edition ID; no server-side read state |
-| D14 | "New" marker in feeds | Stateless: tweets newer than the previous edition's cutoff are marked new |
+| D14 | "New" marker in feeds | Per tweet: newer than the author's high-water mark before the latest edition (`hwPrev`), the same rule the overview counts with |
 
 **D2 / RSS:** RSS readers poll on their own timers, so they create Twitter traffic with no person
 behind it. That is exactly the pattern this spec removes, so RSS is turned off
@@ -90,7 +90,7 @@ behind it. That is exactly the pattern this spec removes, so RSS is turned off
 │                                                              │
 │   Busiest: @zerohedge 61 · @ap 34 · @afp 22 · …               │
 └──────────────────────────────────────────────────────────────┘
-  Default feed (newest first, "new in this edition" divider, paged)
+  Default feed (newest first, new-in-this-edition tweets marked, paged)
   …
   Next edition ≈ 12:00 PM
 ```
@@ -105,16 +105,17 @@ behind it. That is exactly the pattern this spec removes, so RSS is turned off
 
 - **No overview here.** Just the list's feed, built from the members' stored timelines.
 - **Paging:** cursor-based, covering the 7-day window.
-- **"New" divider:** at the previous edition's cutoff time (D14).
+- **"New" marker:** tweets fetched as new in the latest edition get an accent edge (D14).
 
 ### 6.3 Tweet and profile pages (D2)
 
 - **`/@name/status/@id`:** if the tweet is stored, render it with no Twitter call, plus a
   "Load replies" link that does the live conversation fetch. Otherwise behave as today (live, with
   crawlers blocked).
-- **`/@name` (tweets tab, no cursor):** for followed accounts, render the stored timeline, with a
-  "Load older (live)" link for paging back. Other accounts, other tabs, and cursor requests stay
-  live.
+- **`/@name` (tweets tab):** for followed accounts, render the stored timeline and page through it
+  with `stored:<time>:<id>` cursors. When the stored window ends, a "Load older (live)" link opens
+  `/@name?live=1` (a full page, not infinite-scroll appended). Other accounts, other tabs, and
+  Twitter cursors stay live. JSON for a stored tweet carries `"stored": true` and a `live_url`.
 
 ### 6.4 Past editions
 
@@ -161,7 +162,14 @@ flowchart TD
   This adapts on its own to the rollout and to savings from the probe.
 - **No catch-up after downtime:** startup never fetches. A missed slot is skipped, and the next
   edition covers the gap because each account is paged back to its last stored tweet (§7.3).
-- **Lock:** `SET nitpick:edition:lock NX EX 7200`, so only one edition runs at a time.
+- **Lock:** `SETNX nitpick:edition:lock` plus a 3 h `EXPIRE`, so only one edition runs at a time.
+  A lock found without a TTL (a crash between the two commands) gets one on the next attempt, so it
+  can never block editions for more than 3 h. The Redis client has no `SET … NX EX`, and its
+  pipelining leaves a connection unusable after a network error, so it isn't used.
+- **Redis errors never crash the process:** a run that can't take the lock or throws is published
+  as `failed` (in memory even if Redis can't save it).
+- **Failures are published:** if a run throws, a `failed` edition record (with the error) is saved,
+  so `/.health` turns red.
 - **Manual run:** `POST /.editions/run`, only when `enableDebug` is on, gated by the config value
   `adminToken`, with a 60-minute cooldown. It exists for operations, not for readers.
 - **Kill switch:** the whole scheduler runs only when `[Editions] enabled = true`. It defaults to
@@ -171,17 +179,22 @@ flowchart TD
 ### 7.2 Sessions
 
 - **Assignment:** each user's primary session is `hash(username) mod N`, using the session `id`
-  from `sessions.jsonl`. When a session is benched, its users move to the next healthy session in
-  the ring.
+  from `sessions.jsonl` (every session must have one; startup fails otherwise). When a session is
+  benched, its users are spread over the healthy sessions by a second hash; other users stay put.
 - **Pacing:** each session runs its own queue (shuffled per edition), one request at a time, with a
   random gap of 15–40 s between requests. During rollout, `paceMultiplier` scales the gap.
   Concurrency per session is 1.
-- **Health per session:** a strike for each empty result or failure. After 3 consecutive strikes the
-  session is **benched** for the rest of the edition and for the next one. A success clears the
-  strikes. The per-session health data replaces the PR #4 refresher block in `/.health`.
+- **Health per session:** a strike for each API or network failure. Redis and parsing errors mark
+  the account missing without a strike. An empty timeline or an unresolvable account is not a
+  strike on its own: it becomes one when 3 accounts in a row on the same session return nothing
+  (those accounts are then missing). Otherwise such accounts are listed as "no tweets or not
+  found", count toward a complete edition, and are rechecked after 24 h. After 3 consecutive
+  strikes the session is **benched** for the rest of the edition and for the next one. A success
+  clears the strikes. Strikes and benches are stored in `nitpick:session:<id>` and survive restarts.
 - **Rate-limit headers:** when `x-rate-limit-remaining` is 10% of the limit or less, that session
   pauses until the reset time (this shouldn't happen at these volumes).
-- **Rollout control:** `activeSessions` limits how many sessions are used (§11).
+- **Rollout control:** `activeSessions` loads only the first N sessions of `sessions.jsonl` into
+  the pool, for editions and for every live request alike (§11).
 
 ### 7.3 Fetching one account
 
@@ -224,12 +237,13 @@ triggers a fetch.
 
 | Key | Type | Contents | TTL |
 |---|---|---|---|
-| `tl:<username>` | ZSET | member = tweet ID (string), score = `created_at` epoch seconds | none; trimmed to 7 days on each write |
+| `tl:<username>` | ZSET | member = tweet ID (string), score = `created_at` epoch seconds | 7 days, refreshed and trimmed on each write (unfollowed accounts expire) |
 | `t:<id>` | string | tweet (existing format) | 7 days; existing "never shorten" guard kept |
-| `nitpick:user:<username>` | hash | `hw` (high-water mark), `fetchedAt`, `statusesCount`, `session` | none |
+| `nitpick:user:<username>` | hash | `hw` (high-water mark), `hwPrev` (mark before the latest edition), `fetchedAt`, `statusesCount`, `session`, `unavailableAt` | 30 days, refreshed on write |
+| `nitpick:session:<id>` | hash | `strikes`, `benchedEditions`, `lastSuccessAt` | 30 days |
 | `nitpick:edition:<id>` | string | compressed edition record (§7.6) | 8 days |
 | `nitpick:editions` | ZSET | edition ID, scored by publish time | trimmed to 7 days |
-| `nitpick:edition:lock` | string | lock | 2 h |
+| `nitpick:edition:lock` | string | lock | 3 h |
 
 - **Scores are timestamps, not tweet IDs.** Tweet IDs (~2.1×10¹⁸) are larger than a double can
   represent exactly (2⁵³), so ID scores would mis-order tweets.
@@ -327,14 +341,15 @@ never close to binding. Pacing exists for how the traffic looks to X, not for qu
 ## 10. Health and alerts
 
 `/.health` returns:
-- **`sessions`:** per session — `id`, `state` (active/benched/inactive), `strikes`, `lastSuccessAt`,
+- **`sessions`:** per session — `id`, `state` (active/benched/invalid), `strikes`, `lastSuccessAt`,
   `requestsToday`;
 - **`edition`:** last ID, status, `publishedAt`, `nextTarget`;
 - **`probe`:** mode, false negatives over the last 7 days.
 
 It returns **503** when:
 - the last edition `failed`;
-- an edition is more than 60 min past its target and still unpublished;
+- a scheduled slot passed more than 60 min ago without an edition for it (skipped, lock held,
+  crashed, or still running), counting slots since the process started;
 - all active sessions are benched.
 
 A `partial` edition still returns 200, but the overview shows it.

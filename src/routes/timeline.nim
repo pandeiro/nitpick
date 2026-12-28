@@ -9,7 +9,7 @@ import ../views/[general, profile, timeline, status, search]
 export vdom
 export uri, sequtils
 export router_utils
-export redis_cache, formatters, query, api
+export redis_cache, formatters, query, api, editions
 export profile, timeline, status
 
 proc getQuery*(request: Request; tab, name: string): Query =
@@ -38,7 +38,7 @@ proc fetchProfile*(after: string; query: Query; skipRail=false): Future[Profile]
     return Profile(user: User(username: name, suspended: true))
 
   var after = after
-  if query.kind in {posts, replies} and after.startsWith("scroll") or after == "live":
+  if query.kind in {posts, replies} and after.startsWith("scroll"):
     after.setLen 0
 
   let
@@ -66,6 +66,14 @@ proc fetchProfile*(after: string; query: Query; skipRail=false): Future[Profile]
   
   await setPinnedStatus(result.tweets.content)
 
+proc useStored*(request: Request; query: Query; after: string): bool =
+  query.kind == posts and query.fromUser.len == 1 and
+    request.params.getOrDefault("live").len == 0 and
+    (after.len == 0 or after.startsWith(storedCursorPrefix))
+
+proc liveHref*(query: Query): string =
+  "/" & query.fromUser[0] & "?live=1"
+
 proc showTimeline*(request: Request; query: Query; cfg: Config; prefs: Prefs;
                    rss, after: string): Future[string] {.async.} =
   if query.fromUser.len != 1:
@@ -76,14 +84,17 @@ proc showTimeline*(request: Request; query: Query; cfg: Config; prefs: Prefs;
     let lists = await getListNames()
     return renderMain(html, request, cfg, prefs, "Multi", rss=rss, lists = lists)
 
-  let stored =
-    if query.kind == posts and after.len == 0: await getStoredProfile(query.fromUser[0])
-    else: none(Profile)
-  var profile =
-    if stored.isSome: stored.get
-    else: await fetchProfile(after, query)
+  let fromStore = useStored(request, query, after)
+  var stored = none(Profile)
+  if fromStore:
+    stored = await getStoredProfile(query.fromUser[0], after)
+  if fromStore and after.len > 0 and stored.isNone:
+    return
+  var profile: Profile
   if stored.isSome:
-    profile.tweets.bottom = "live"
+    profile = stored.get
+  else:
+    profile = await fetchProfile(after, query)
   template u: untyped = profile.user
 
   if u.suspended:
@@ -95,6 +106,8 @@ proc showTimeline*(request: Request; query: Query; cfg: Config; prefs: Prefs;
     userLists = await getUserLists(u.username)
     allLists = await getListNames()
     pHtml = renderProfile(profile, prefs, getPath(), userLists, allLists)
+  if stored.isSome and profile.tweets.bottom.len == 0:
+    pHtml.add renderLiveMore(liveHref(query))
   result = renderMain(pHtml, request, cfg, prefs, pageTitle(u), pageDesc(u),
                       rss=rss, images = @[u.getUserPic("_400x400")],
                       banner=u.banner, lists = allLists)
@@ -151,6 +164,15 @@ proc createTimelineRouter*(cfg: Config) =
           await setPinnedStatus(timeline.content)
           timeline.beginning = true
           resp $renderTweetSearch(timeline, prefs, getPath())
+        elif useStored(request, query, after):
+          let stored = await getStoredProfile(query.fromUser[0], after)
+          if stored.isNone or stored.get.tweets.content.len == 0: resp Http404
+          var tweets = stored.get.tweets
+          tweets.beginning = true
+          var html = $renderTimelineTweets(tweets, prefs, getPath())
+          if tweets.bottom.len == 0:
+            html &= $renderLiveMore(liveHref(query))
+          resp html
         else:
           var profile = await fetchProfile(after, query, skipRail=true)
           if profile.tweets.content.len == 0: resp Http404

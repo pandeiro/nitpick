@@ -25,7 +25,7 @@ Or use the full path to mise binaries:
 
 ## Tests
 
-- **Editions unit tests**: `TZ=America/New_York mise exec -- nim r --mm:refc --nimcache:/tmp/nc_refc tests/test_editions.nim`
+- **Editions unit tests**: `mise exec -- nim r --mm:refc --nimcache:/tmp/nc_refc tests/test_editions.nim` (sets its own `TZ`)
 - Never point a local instance at real sessions. For end-to-end checks use fake sessions and `apiProxy` pointing at a local fake API.
 
 ## Typecheck After Changes
@@ -60,6 +60,8 @@ Nitpick fetches followed accounts three times a day ("editions") instead of poll
 - `t:<id>` – tweet bodies, TTL = retention
 - `nitpick:user:<user>` – hash: `hw`, `fetchedAt`, `statusesCount`, `session`
 - `nitpick:edition:<id>`, `nitpick:editions` (sorted by publish time), `nitpick:edition:lock`
+- `nitpick:session:<id>` – persisted strikes/benches per session
+- `[Editions] activeSessions` limits the whole session pool, not just edition workers
 
 ### Following Lists
 

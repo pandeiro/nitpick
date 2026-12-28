@@ -12,8 +12,7 @@ proc day(t: int64): string =
   fromUnix(t).local.format("ddd MMM d")
 
 proc clip(s: string; n: int): string =
-  let flat = s.replace('\n', ' ')
-  if flat.len <= n: flat else: flat[0 ..< n] & "…"
+  s.replace('\n', ' ').clipRunes(n)
 
 proc tweetLink(t: Tweet): string =
   "/" & t.user.username & "/status/" & $t.id
@@ -32,6 +31,13 @@ proc cappedLine(e: Edition): string =
     capped.add "@" & c.username & more
   "Capped at the page limit: " & capped.join(", ")
 
+proc fetchLine(e: Edition): string =
+  result = $e.tweets & " tweets from " & $e.accounts & " accounts · " & $e.fetched & " fetched"
+  if e.skipped > 0:
+    result &= " · " & $e.skipped & " unchanged"
+  if e.fetched + e.skipped < e.totalAccounts:
+    result &= " (of " & $e.totalAccounts & ")"
+
 proc renderNextEdition*(nextAt: int64): VNode =
   buildHtml(tdiv(class="edition-next")):
     if nextAt > 0:
@@ -47,8 +53,7 @@ proc renderOverview*(e: Edition; tweets: Table[string, Tweet]; nextAt: int64;
         span(class="edition-span"):
           text " · " & day(e.publishedAt) & " · " & clock(e.windowStart) & " → " & clock(e.publishedAt)
       tdiv(class="edition-meta"):
-        text $e.tweets & " tweets from " & $e.accounts & " accounts · " &
-          $e.fetched & "/" & $e.totalAccounts & " fetched"
+        text fetchLine(e)
         if e.capped.len > 0:
           text " · " & $e.capped.len & " capped"
         if e.status != "complete":
@@ -98,8 +103,12 @@ proc renderOverview*(e: Edition; tweets: Table[string, Tweet]; nextAt: int64;
 
       tdiv(class="edition-section edition-health"):
         text sessionsLine(e)
+        if e.error.len > 0:
+          tdiv: text "Error: " & e.error
         if e.missing.len > 0:
           tdiv: text "Missing: @" & e.missing.join(", @")
+        if e.unavailable.len > 0:
+          tdiv: text "No tweets or not found: @" & e.unavailable.join(", @")
         if e.capped.len > 0:
           tdiv: text cappedLine(e)
         if e.topicsError.len > 0:

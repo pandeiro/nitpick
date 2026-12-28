@@ -180,31 +180,40 @@ routes:
       showOverview = listParam.len == 0 and cursor.len == 0 and edition.isSome
 
     if acceptJson:
-      var js = if following.len > 0: toJson(await getListTimeline(listName, cursor))
-               else: emptyTimelineJson()
+      var js = emptyTimelineJson()
+      if following.len > 0:
+        let listTimeline = await getListTimeline(listName, cursor)
+        js = toJson(listTimeline)
       if listParam.len == 0 and edition.isSome:
         js["edition"] = %edition.get
       respJson js
 
-    let newSince = if edition.isSome: edition.get.windowStart else: 0'i64
     if following.len == 0 and not showOverview:
       resp renderMain(renderSearch(), request, cfg, prefs, listName = listName, lists = lists)
 
-    let timeline = if following.len > 0: await getListTimeline(listName, cursor)
-                   else: Timeline(beginning: true)
-    if @"scroll".len > 0:
-      resp $renderTimelineTweets(timeline, prefs, "/", listName = listName, newSince = newSince)
+    var timeline = Timeline(beginning: true)
+    if following.len > 0:
+      timeline = await getListTimeline(listName, cursor)
 
-    let overview =
-      if showOverview:
-        let e = edition.get
-        renderOverview(e, await editionTweets(e), nextEditionAt())
-      else: nil
+    var overview: VNode
+    if showOverview and @"scroll".len == 0:
+      let
+        e = edition.get
+        featured = await editionTweets(e)
+      overview = renderOverview(e, featured, nextEditionAt())
+
+    var newIds: seq[int64]
+    if edition.isSome:
+      newIds = await editionNewIds(timeline)
+    let feed = renderTimelineTweets(timeline, prefs, "/", listName = listName, newIds = newIds)
+    if @"scroll".len > 0:
+      resp $feed
+
     let body = buildHtml(tdiv(class="timeline-container")):
       if not overview.isNil:
         overview
       if following.len > 0:
-        renderTimelineTweets(timeline, prefs, "/", listName = listName, newSince = newSince)
+        feed
     resp renderMain(body, request, cfg, prefs, listName = listName, lists = lists)
 
   get "/about":

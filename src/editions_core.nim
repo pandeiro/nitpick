@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-import std/[times, strutils, algorithm, hashes, tables, sets, json, math]
+import std/[times, strutils, algorithm, hashes, tables, sets, json, jsonutils, math]
+from std/unicode import runeLen, runeSubStr
 import types
 
 type
@@ -43,6 +44,7 @@ type
     id*: string
     slot*: string
     status*: string
+    error*: string
     target*: int64
     startedAt*: int64
     publishedAt*: int64
@@ -51,6 +53,8 @@ type
     accounts*: int
     totalAccounts*: int
     fetched*: int
+    skipped*: int
+    unavailable*: seq[string]
     requests*: int
     sessions*: seq[SessionSummary]
     missing*: seq[string]
@@ -62,6 +66,35 @@ type
     topicsError*: string
 
   FeedEntry* = tuple[time: int64, id: int64]
+
+  SoftTracker* = object
+    pending*: seq[string]
+
+const twitterEpochMs = 1288834974657'i64
+
+proc snowflakeAt*(unix: int64): int64 =
+  max(0'i64, unix * 1000 - twitterEpochMs) shl 22
+
+proc snowflakeTime*(id: int64): int64 =
+  ((id shr 22) + twitterEpochMs) div 1000
+
+proc clipRunes*(s: string; n: int): string =
+  if s.runeLen <= n: s
+  else: s.runeSubStr(0, n) & "…"
+
+proc isSessionFault*(e: ref Exception): bool =
+  e of RateLimitError or e of NoSessionsError or e of InternalError or
+    e of BadClientError or e of OSError
+
+proc recordSoft*(t: var SoftTracker; user: string; limit: int): seq[string] =
+  t.pending.add user
+  if t.pending.len >= limit:
+    result = t.pending
+    t.pending = @[]
+
+proc confirmSoft*(t: var SoftTracker): seq[string] =
+  result = t.pending
+  t.pending = @[]
 
 proc parseProbeMode*(s: string): ProbeMode =
   case s.toLowerAscii
@@ -107,6 +140,22 @@ proc nextTarget*(now: Time; times: seq[(int, int)]): Time =
         return t
   raise newException(ValueError, "no edition times configured")
 
+proc previousTarget*(now: Time; times: seq[(int, int)]): Time =
+  let today = now.local
+  for offset in 0 .. 2:
+    let day = today - offset.days
+    for i in countdown(times.high, 0):
+      let t = localTarget(day, times[i][0], times[i][1])
+      if t <= now:
+        return t
+  raise newException(ValueError, "no edition times configured")
+
+proc editionOverdue*(now: Time; times: seq[(int, int)]; grace: int;
+                     latestTarget, since: int64): bool =
+  if times.len == 0: return false
+  let due = previousTarget(now - initDuration(seconds = grace), times).toUnix
+  due > latestTarget and due >= since
+
 proc editionId*(target: Time): string =
   target.local.format("yyyy-MM-dd'-'HHmm")
 
@@ -116,14 +165,21 @@ proc estimatedDuration*(requestsPerSession, minGap, maxGap: int; pace: float): i
 proc startTime*(target: Time; estSeconds, bufferSeconds, jitterSeconds: int): Time =
   target - initDuration(seconds = estSeconds + bufferSeconds + jitterSeconds)
 
+proc bucket(key: string; n: int): int =
+  int(cast[uint](hash(key)) mod n.uint)
+
 proc assignSession*(username: string; ring: seq[int64]; benched: HashSet[int64]): int64 =
   if ring.len == 0: return 0
-  let start = abs(hash(username.toLowerAscii)) mod ring.len
-  for i in 0 ..< ring.len:
-    let id = ring[(start + i) mod ring.len]
+  let name = username.toLowerAscii
+  let primary = ring[bucket(name, ring.len)]
+  if primary notin benched:
+    return primary
+  var available: seq[int64]
+  for id in ring:
     if id notin benched:
-      return id
-  0
+      available.add id
+  if available.len == 0: return 0
+  available[bucket(name & "#fallback", available.len)]
 
 proc pagesFromDelta*(delta, maxPages: int): int =
   if delta == 0: 0
@@ -187,5 +243,5 @@ proc toJsonString*(e: Edition): string = $(%e)
 
 proc parseEdition*(s: string): Edition =
   if s.len == 0: return
-  try: result = to(parseJson(s), Edition)
-  except CatchableError: discard
+  try: result.fromJson(parseJson(s), Joptions(allowMissingKeys: true, allowExtraKeys: true))
+  except CatchableError: result = Edition()

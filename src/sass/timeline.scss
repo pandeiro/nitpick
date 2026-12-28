@@ -257,9 +257,11 @@
   margin-top: 8px;
 }
 
-.edition-divider {
-  justify-content: center;
-  color: var(--grey);
-  font-size: 13px;
-  padding: 6px;
+.timeline-item.edition-new {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.timeline-live-more {
+  padding: 12px;
+  text-align: center;
 }

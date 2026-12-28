@@ -75,6 +75,9 @@ template userStateKey(name: string): string = "nitpick:user:" & toLower(name)
 template editionKey(id: string): string = "nitpick:edition:" & id
 template editionsKey(): string = "nitpick:editions"
 template editionLockKey(): string = "nitpick:edition:lock"
+template sessionHealthKey(id: int64): string = "nitpick:session:" & $id
+
+const userStateTtl = 30 * 24 * 60 * 60
 
 proc get(query: string): Future[string] {.async.} =
   pool.withAcquire(r):
@@ -392,6 +395,7 @@ proc storeUserTweets*(username: string; tweets: seq[Tweet]; retention: int) {.as
       dawait r.zadd(key, tweet.time.toTime.toUnix.float, $tweet.id)
   pool.withAcquire(r):
     dawait r.zremrangebyscore(key, "-inf", "(" & $cutoff)
+    dawait r.expire(key, retention)
 
 proc getUserTimelineEntries*(username: string; maxScore: int64; limit: int;
                              minScore = 0'i64): Future[seq[(int64, int64)]] {.async.} =
@@ -419,12 +423,27 @@ proc setUserState*(username: string; fields: seq[(string, string)]) {.async.} =
   pool.withAcquire(r):
     for (field, value) in fields:
       dawait r.hSet(username.userStateKey, field, value)
+    dawait r.expire(username.userStateKey, userStateTtl)
+
+proc getSessionHealth*(id: int64): Future[Table[string, string]] {.async.} =
+  pool.withAcquire(r):
+    result = await r.hGetAll(id.sessionHealthKey)
+
+proc setSessionHealth*(id: int64; fields: seq[(string, string)]) {.async.} =
+  pool.withAcquire(r):
+    for (field, value) in fields:
+      dawait r.hSet(id.sessionHealthKey, field, value)
+    dawait r.expire(id.sessionHealthKey, userStateTtl)
 
 proc tryEditionLock*(ttl: int): Future[bool] {.async.} =
   pool.withAcquire(r):
     result = await r.setNX(editionLockKey(), $getTime().toUnix())
-    if result:
-      dawait r.expire(editionLockKey(), ttl)
+    var needsTtl = result
+    if not needsTtl:
+      let remaining = await r.ttl(editionLockKey())
+      needsTtl = remaining == -1
+    if needsTtl:
+      discard await r.expire(editionLockKey(), ttl)
 
 proc releaseEditionLock*() {.async.} =
   pool.withAcquire(r):

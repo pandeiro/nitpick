@@ -18,6 +18,25 @@ defaults:
     shell: bash
 
 jobs:
+  unit-test:
+    name: Editions unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Nim
+        uses: jiro4989/setup-nim-action@v2
+        with:
+          nim-version: "2.2.x"
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install dependencies
+        run: nimble install -y --depsOnly
+
+      - name: Run unit tests
+        run: nim r --hints:off --mm:refc tests/test_editions.nim
+
   build-test:
     name: Build and test
     runs-on: buildjet-2vcpu-ubuntu-2204

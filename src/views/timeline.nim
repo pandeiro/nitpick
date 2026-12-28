@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-import strutils, strformat, algorithm, uri, options, times
+import strutils, strformat, algorithm, uri, options
 import karax/[karaxdsl, vdom, vstyles]
 
 import ".."/[types, query, formatters]
@@ -34,6 +34,11 @@ proc renderMore*(query: Query; cursor: string; focus=""; listName = "default"): 
   buildHtml(nav(class="show-more")):
     a(href=(&"?{getQuery(query)}cursor={encodeUrl(cursor, usePlus=false)}{listParam}{focus}")):
       text "Load more"
+
+proc renderLiveMore*(href: string): VNode =
+  buildHtml(nav(class="timeline-live-more")):
+    a(href=href):
+      text "Load older (live)"
 
 proc renderNoMore(): VNode =
   buildHtml(footer(class="timeline-footer")):
@@ -101,7 +106,7 @@ proc renderFeedHeader*(results: Timeline; listName = "default"): VNode =
 
 proc renderTimelineTweets*(results: Timeline; prefs: Prefs; path: string;
                            pinned=none(Tweet); listName = "default";
-                           newSince = 0'i64): VNode =
+                           newIds: seq[int64] = @[]): VNode =
   buildHtml(tdiv(class="timeline")):
     if results.followingCount > 0:
       renderFeedHeader(results, listName)
@@ -118,22 +123,9 @@ proc renderTimelineTweets*(results: Timeline; prefs: Prefs; path: string;
       else:
         renderNoneFound()
     else:
-      var
-        retweets: seq[int64]
-        sawNew = false
-        dividerShown = newSince == 0
+      var retweets: seq[int64]
 
       for thread in results.content:
-        if not dividerShown and thread.len > 0:
-          if thread[0].time.toTime.toUnix > newSince:
-            sawNew = true
-          elif sawNew:
-            dividerShown = true
-            tdiv(class="timeline-item edition-divider"):
-              text "Earlier editions"
-          else:
-            dividerShown = true
-
         if thread.len == 1:
           let
             tweet = thread[0]
@@ -145,7 +137,7 @@ proc renderTimelineTweets*(results: Timeline; prefs: Prefs; path: string;
 
           if retweetId != 0 and tweet.retweet.isSome:
             retweets &= retweetId
-          renderTweet(tweet, prefs, path)
+          renderTweet(tweet, prefs, path, class=(if tweet.id in newIds: "edition-new " else: ""))
         else:
           renderThread(thread, prefs, path)
 

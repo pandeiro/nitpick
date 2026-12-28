@@ -253,9 +253,23 @@ proc initSessionPool*(cfg: Config; path: string) =
     quit 1
 
   log "parsing JSONL account sessions file: ", path
+  var skipped = 0
   for line in path.lines:
+    if line.strip.len == 0: continue
     let session = parseSession(line)
+    if session.id == 0:
+      log "ERROR: every session needs an id (cookie sessions need an \"id\" field)"
+      quit 1
+    if session.id in sessionOrder:
+      log "ERROR: duplicate session id ", session.id
+      quit 1
+    if cfg.editionActiveSessions > 0 and sessionPool.len >= cfg.editionActiveSessions:
+      inc skipped
+      continue
     sessionPool.add session
     sessionOrder.add session.id
+
+  if skipped > 0:
+    log "ignoring ", skipped, " sessions beyond [Editions] activeSessions = ", cfg.editionActiveSessions
 
   log "successfully added ", sessionPool.len, " valid account sessions"

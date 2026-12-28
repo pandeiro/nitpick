@@ -47,7 +47,7 @@ proc tweetDetailUrl(id: string; cursor: string): ApiReq =
     oauth: apiUrl(graphTweet, tweetVars % [id, cursor])
   )
 
-proc userUrl(username: string): ApiReq =
+proc userUrl*(username: string): ApiReq =
   let cookieVars = """{"screen_name":"$1","withGrokTranslatedBio":false}""" % username
   result = ApiReq(
     cookie: apiUrl(graphUser, cookieVars, tweetDetailFieldToggles),
