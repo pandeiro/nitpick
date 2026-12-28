@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 import asyncdispatch, strutils, sequtils, uri, options, sugar
 
-import jester, karax/vdom
+import jester, karax/[karaxdsl, vdom]
 
 import router_utils
 import ".."/[types, formatters, api, redis_cache, json_api, bots]
@@ -43,7 +43,14 @@ proc createStatusRouter*(cfg: Config) =
           resp Http404, ""
         resp $renderReplies(replies, prefs, getPath())
 
-      let conv = await getTweet(id, getCursor())
+      let
+        cursor = getCursor()
+        stored = if cursor.len == 0 and @"live".len == 0:
+                   await getCachedTweet(parseBiggestInt(id).int64, fetch=false)
+                 else: nil
+        conv = if not stored.isNil and stored.id != 0:
+                 Conversation(tweet: stored, replies: Result[Chain](beginning: true))
+               else: await getTweet(id, cursor)
 
       if conv == nil or conv.tweet == nil or conv.tweet.id == 0:
         var error = "Tweet not found"
@@ -85,6 +92,12 @@ proc createStatusRouter*(cfg: Config) =
             images = @[card.video.get().thumb]
 
         let html = renderConversation(conv, prefs, getPath() & "#m")
+        if not stored.isNil and stored.id != 0:
+          let liveLink = "/" & @"name" & "/status/" & id & "?live=1"
+          let more = buildHtml(nav(class="show-more")):
+            a(href=liveLink):
+              text "Load replies"
+          html.add more
         resp renderMain(html, request, cfg, prefs, title, desc, ogTitle,
                         images=images, video=video)
 

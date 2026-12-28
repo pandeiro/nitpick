@@ -7,6 +7,7 @@ const hourInSeconds = 60 * 60
 
 var
   sessionPool: seq[Session]
+  sessionOrder: seq[int64]
   enableLogging = false
   # max requests at a time per session to avoid race conditions
   maxConcurrentReqs = 2
@@ -165,9 +166,45 @@ proc release*(session: Session) =
   if session.isNil: return
   dec session.pending
 
-proc getSession*(req: ApiReq): Future[Session] {.async.} =
+proc findSession(id: int64): Session =
+  for session in sessionPool:
+    if session.id == id:
+      return session
+
+proc sessionIds*(): seq[int64] =
+  sessionOrder
+
+proc sessionAlive*(id: int64): bool =
+  not findSession(id).isNil
+
+proc sessionRateWait*(id: int64; req: ApiReq): int =
+  let session = findSession(id)
+  if session.isNil: return 0
+  let api = req.endpoint(session)
+  if api notin session.apis: return 0
+  let
+    limit = session.apis[api]
+    now = epochTime().int
+  if limit.reset > now and limit.remaining * 10 <= limit.limit:
+    result = limit.reset - now
+
+proc getSession*(req: ApiReq; sessionId = 0'i64): Future[Session] {.async.} =
   const maxWaitMs = 60_000
   var waited = 0
+
+  if sessionId != 0:
+    while waited < maxWaitMs:
+      let session = findSession(sessionId)
+      if session.isNil:
+        raise noSessionsError()
+      if session.isLimited(req):
+        raise rateLimitError()
+      if session.isReady(req):
+        inc session.pending
+        return session
+      await sleepAsync(500)
+      waited += 500
+    raise noSessionsError()
 
   while waited < maxWaitMs:
     result = nil
@@ -217,6 +254,8 @@ proc initSessionPool*(cfg: Config; path: string) =
 
   log "parsing JSONL account sessions file: ", path
   for line in path.lines:
-    sessionPool.add parseSession(line)
+    let session = parseSession(line)
+    sessionPool.add session
+    sessionOrder.add session.id
 
   log "successfully added ", sessionPool.len, " valid account sessions"

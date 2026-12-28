@@ -96,8 +96,8 @@ proc genHeaders*(session: Session, url: Uri): Future[HttpHeaders] {.async.} =
       result["authorization"] = bearerToken
       result["x-client-transaction-id"] = await genTid(url.path)
 
-proc getAndValidateSession*(req: ApiReq): Future[Session] {.async.} =
-  result = await getSession(req)
+proc getAndValidateSession*(req: ApiReq; sessionId = 0'i64): Future[Session] {.async.} =
+  result = await getSession(req, sessionId)
   case result.kind
   of SessionKind.oauth:
     if result.oauthToken.len == 0:
@@ -173,18 +173,21 @@ template fetchImpl(result, fetchBody) {.dirty.} =
   finally:
     release(session)
 
-template retry(bod) =
-  try:
+template retry(enabled: bool; bod) =
+  if not enabled:
     bod
-  except RateLimitError:
-    warn "[sessions] Rate limited, retrying ", req.cookie.endpoint, " request..."
-    bod
+  else:
+    try:
+      bod
+    except RateLimitError:
+      warn "[sessions] Rate limited, retrying ", req.cookie.endpoint, " request..."
+      bod
 
-proc fetch*(req: ApiReq): Future[JsonNode] {.async.} =
-  retry:
+proc fetch*(req: ApiReq; sessionId = 0'i64): Future[JsonNode] {.async.} =
+  retry(sessionId == 0):
     var 
       body: string
-      session = await getAndValidateSession(req)
+      session = await getAndValidateSession(req, sessionId)
 
     let url = req.toUrl(session.kind)
 
@@ -209,9 +212,9 @@ proc fetch*(req: ApiReq): Future[JsonNode] {.async.} =
             setLimited(session, req)
             raise rateLimitError()
 
-proc fetchRaw*(req: ApiReq): Future[string] {.async.} =
-  retry:
-    var session = await getAndValidateSession(req)
+proc fetchRaw*(req: ApiReq; sessionId = 0'i64): Future[string] {.async.} =
+  retry(sessionId == 0):
+    var session = await getAndValidateSession(req, sessionId)
     let url = req.toUrl(session.kind)
 
     fetchImpl result:

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-import strutils, strformat, algorithm, uri, options
+import strutils, strformat, algorithm, uri, options, times
 import karax/[karaxdsl, vdom, vstyles]
 
 import ".."/[types, query, formatters]
@@ -100,7 +100,8 @@ proc renderFeedHeader*(results: Timeline; listName = "default"): VNode =
       text "console.log('[feed:" & displayName & "] Showing tweets from " & $results.sampledCount & "/" & $results.followingCount & " followed users. Last updated: " & formatTime(results.lastUpdated) & "');"
 
 proc renderTimelineTweets*(results: Timeline; prefs: Prefs; path: string;
-                           pinned=none(Tweet); listName = "default"): VNode =
+                           pinned=none(Tweet); listName = "default";
+                           newSince = 0'i64): VNode =
   buildHtml(tdiv(class="timeline")):
     if results.followingCount > 0:
       renderFeedHeader(results, listName)
@@ -117,9 +118,22 @@ proc renderTimelineTweets*(results: Timeline; prefs: Prefs; path: string;
       else:
         renderNoneFound()
     else:
-      var retweets: seq[int64]
+      var
+        retweets: seq[int64]
+        sawNew = false
+        dividerShown = newSince == 0
 
       for thread in results.content:
+        if not dividerShown and thread.len > 0:
+          if thread[0].time.toTime.toUnix > newSince:
+            sawNew = true
+          elif sawNew:
+            dividerShown = true
+            tdiv(class="timeline-item edition-divider"):
+              text "Earlier editions"
+          else:
+            dividerShown = true
+
         if thread.len == 1:
           let
             tweet = thread[0]

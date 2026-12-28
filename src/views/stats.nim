@@ -15,14 +15,14 @@ proc renderStats*(statsJson: JsonNode): VNode =
         table(class="stats-table"):
           tbody:
             tr:
-              td: text "Tweets Cached"
+              td: text "Tweets Stored"
               td: text $feed{"tweetCount"}.getInt()
             tr:
               td: text "Following"
               td: text $feed{"followingCount"}.getInt()
             tr:
-              td: text "Last Updated"
-              td: text feed{"lastUpdated"}.getStr()
+              td: text "Last Edition"
+              td: text feed{"lastEdition"}.getStr()
 
     # ── Lists ──
     if feed.kind != JNull and feed{"lists"}.kind == JArray and feed{"lists"}.len > 0:
@@ -33,42 +33,33 @@ proc renderStats*(statsJson: JsonNode): VNode =
             tr:
               th: text "List"
               th: text "Members"
-              th: text "Tweets Cached"
-              th: text "Last Updated"
+              th: text "Tweets Stored"
           tbody:
             for lst in feed{"lists"}.items:
               tr:
                 td: text lst{"name"}.getStr()
                 td: text $lst{"members"}.getInt()
                 td: text $lst{"tweets"}.getInt()
-                td: text lst{"lastUpdated"}.getStr()
 
-
-    # ── Ingest Throughput ──
-    let counters = statsJson{"counters"}
-    if counters.kind != JNull:
+    # ── Edition Sessions ──
+    let editions = statsJson{"editions"}
+    if editions.kind == JObject and editions{"sessions"}.len > 0:
       tdiv(class="stats-section"):
-        h3: text "Refresher Throughput (rolling 2h)"
-        let
-          ingested = counters{"ingested"}.getInt()
-          refreshes = counters{"refreshes"}.getInt()
-          errors = counters{"errors"}.getInt()
-          total = refreshes + errors
-          successPct = if total > 0: $(refreshes * 100 div total) & "%" else: "N/A"
+        h3: text "Edition Sessions"
         table(class="stats-table"):
+          thead:
+            tr:
+              th: text "Session"
+              th: text "State"
+              th: text "Strikes"
+              th: text "Requests Today"
           tbody:
-            tr:
-              td: text "Tweets Ingested"
-              td: text $ingested
-            tr:
-              td: text "Successful Refreshes"
-              td: text $refreshes
-            tr:
-              td: text "Failed Refreshes"
-              td: text $errors
-            tr:
-              td: text "Success Rate"
-              td: text successPct
+            for s in editions{"sessions"}.items:
+              tr:
+                td: text s{"id"}.getStr()
+                td: text s{"state"}.getStr()
+                td: text $s{"strikes"}.getInt()
+                td: text $s{"requests_today"}.getInt()
 
     # ── Sessions ──
     let sessions = statsJson{"sessions"}
@@ -107,19 +98,3 @@ proc renderStats*(statsJson: JsonNode): VNode =
                 tr:
                   td: code: text api
                   td: text $count.getInt()
-
-    # ── Skip Counters ──
-    let skips = statsJson{"skipCounters"}
-    if skips.kind == JObject and skips.len > 0:
-      tdiv(class="stats-section"):
-        h3: text "Skipped Users (consecutive failures)"
-        table(class="stats-table"):
-          thead:
-            tr:
-              th: text "User"
-              th: text "Failures"
-          tbody:
-            for user, count in skips.pairs:
-              tr:
-                td: text user
-                td: text $count.getInt()

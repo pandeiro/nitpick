@@ -3,7 +3,7 @@ import asyncdispatch, strutils, sequtils, uri, options, times
 import jester, karax/vdom
 
 import router_utils
-import ".."/[types, redis_cache, formatters, query, api, bots]
+import ".."/[types, redis_cache, formatters, query, api, bots, editions]
 import ../views/[general, profile, timeline, status, search]
 
 export vdom
@@ -38,7 +38,7 @@ proc fetchProfile*(after: string; query: Query; skipRail=false): Future[Profile]
     return Profile(user: User(username: name, suspended: true))
 
   var after = after
-  if query.kind in {posts, replies} and after.startsWith("scroll"):
+  if query.kind in {posts, replies} and after.startsWith("scroll") or after == "live":
     after.setLen 0
 
   let
@@ -76,7 +76,14 @@ proc showTimeline*(request: Request; query: Query; cfg: Config; prefs: Prefs;
     let lists = await getListNames()
     return renderMain(html, request, cfg, prefs, "Multi", rss=rss, lists = lists)
 
-  var profile = await fetchProfile(after, query)
+  let stored =
+    if query.kind == posts and after.len == 0: await getStoredProfile(query.fromUser[0])
+    else: none(Profile)
+  var profile =
+    if stored.isSome: stored.get
+    else: await fetchProfile(after, query)
+  if stored.isSome:
+    profile.tweets.bottom = "live"
   template u: untyped = profile.user
 
   if u.suspended:
@@ -123,7 +130,7 @@ proc createTimelineRouter*(cfg: Config) =
     get "/@name/?@tab?/?":
       cond request.reqMethod == HttpGet
       cond '.' notin @"name"
-      cond @"name" notin ["pic", "gif", "video", "search", "settings", "login", "intent", "i", "following", "pinned", "pin", "unpin", "stats"]
+      cond @"name" notin ["pic", "gif", "video", "search", "settings", "login", "intent", "i", "following", "pinned", "pin", "unpin", "stats", "editions"]
       cond @"name".allCharsInSet({'a'..'z', 'A'..'Z', '0'..'9', '_', ','})
       cond @"tab" in ["with_replies", "media", "search", ""]
       blockCrawlers(cfg)

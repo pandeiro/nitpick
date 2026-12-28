@@ -226,10 +226,6 @@ type
 
   Tweets* = seq[Tweet]
 
-  GlobalFeed* = object
-    tweetIds*: seq[int64]
-    lastUpdated*: int64
-
   Result*[T] = object
     content*: seq[T]
     top*, bottom*: string
@@ -300,7 +296,27 @@ type
     apiProxy*: string
     disableTid*: bool
     maxConcurrentReqs*: int
-    feedRefreshMinutes*: int
+
+    editionsEnabled*: bool
+    editionTimes*: string
+    editionBufferMinutes*: int
+    editionJitterMinutes*: int
+    editionMinGapSeconds*: int
+    editionMaxGapSeconds*: int
+    editionPaceMultiplier*: float
+    editionActiveSessions*: int
+    editionMaxPages*: int
+    editionRetentionDays*: int
+    editionProbeMode*: string
+    editionAdminToken*: string
+
+    llmEnabled*: bool
+    llmBaseUrl*: string
+    llmModel*: string
+    llmApiKey*: string
+    llmMaxInputTokens*: int
+    llmTimeoutSeconds*: int
+    llmIncludePreviousSummary*: bool
 
     rssCacheTime*: int
     listCacheTime*: int

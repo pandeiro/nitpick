@@ -20,6 +20,8 @@ services:
       - "logging=enabled"
     environment:
       - REDIS_HOST=nitpick-redis
+      - TZ=America/New_York
+      - NITPICK_LLM_API_KEY
     read_only: true
     security_opt:
       - no-new-privileges:true

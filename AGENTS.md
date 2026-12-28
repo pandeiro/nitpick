@@ -23,6 +23,11 @@ Or use the full path to mise binaries:
 - **Build**: `nimble build`
 - **Install deps**: `nimble install -y`
 
+## Tests
+
+- **Editions unit tests**: `TZ=America/New_York mise exec -- nim r --mm:refc --nimcache:/tmp/nc_refc tests/test_editions.nim`
+- Never point a local instance at real sessions. For end-to-end checks use fake sessions and `apiProxy` pointing at a local fake API.
+
 ## Typecheck After Changes
 
 Always run `nim check src/nitter.nim` after modifying any `.nim` files to catch type errors, missing imports, and syntax issues before committing.
@@ -39,30 +44,22 @@ Always run `nim check src/nitter.nim` after modifying any `.nim` files to catch 
 
 ## Architecture
 
-### Chronological Feed
+### Editions
 
-The chronological feed (`src/feed.nim`) fetches tweets from followed users via Twitter's search API.
+Nitpick fetches followed accounts three times a day ("editions") instead of polling. Spec: `doc/EDITIONS_SPEC.md`.
 
-**Search Pool Strategy:**
-- Samples up to 30 users, split into 2 chunks of 15
-- Each chunk is a `SearchPoolEntry` (users + cursor)
-- Twitter search queries are limited; 15 users per query keeps queries manageable
-- Chunks execute in parallel for faster initial loads
+- `src/editions.nim`: scheduler, paced per-session workers, edition records, overview stats, `/.health` data, list feeds built at read time, stored profiles
+- `src/editions_core.nim`: pure helpers (schedule, session assignment, paging, cursors, stats, `Edition` types); unit-tested
+- `src/llm.nim`: "Talked about" topics (OpenAI-compatible chat completions; key in `NITPICK_LLM_API_KEY`)
+- The scheduler only runs with `[Editions] enabled = true`; never enable it outside production
+- Each session fetches its own users (stable hash), one request at a time with a 15–40 s random gap; 3 consecutive failures bench a session for that edition and the next
+- Accounts are paged back to their stored high-water mark, at most `maxPages` pages
 
-**Multi-Cursor Pagination:**
-- Each pool entry tracks its own cursor for "Load More" requests
-- On pagination, all non-exhausted entries are queried in parallel
-- Results are merged and deduplicated before caching
-
-**Redis Accumulation:**
-- Feeds cached in Redis with a 24-hour TTL; tweets ingested by the refresher share that TTL, so feeds survive a refresher outage
-- Each request accumulates new tweets into the existing cache
-- Deduplicates by tweet ID, keeps latest 1000 tweets sorted chronologically
-- Key: `nitpick:feed:global` (see `src/redis_cache.nim`)
-
-**Key Types (`src/types.nim`):**
-- `SearchPoolEntry`: users + cursor for one parallel query
-- `GlobalFeed`: tweetIds + searchPool + lastUpdated
+**Redis keys:**
+- `tl:<user>` – sorted set of tweet IDs scored by creation time (seconds), trimmed to `retentionDays`
+- `t:<id>` – tweet bodies, TTL = retention
+- `nitpick:user:<user>` – hash: `hw`, `fetchedAt`, `statusesCount`, `session`
+- `nitpick:edition:<id>`, `nitpick:editions` (sorted by publish time), `nitpick:edition:lock`
 
 ### Following Lists
 
@@ -72,7 +69,6 @@ Users can be organized into multiple following lists. Each list has its own chro
 - `following:global` - Default list (backward compatible with original single-list)
 - `following:lists` - Set of custom list names
 - `following:list:<name>` - Set of usernames for each custom list
-- `nitpick:feed:list:<name>` - Per-list feed cache (GlobalFeed object)
 
 **Key Functions (`src/redis_cache.nim`):**
 - `getListNames()` - Returns all list names (always includes "default")
@@ -88,5 +84,4 @@ Users can be organized into multiple following lists. Each list has its own chro
 
 **Feed Filtering:**
 - Home route `/?list=<name>` loads feed for that list
-- `fetchFeed()` in `src/feed.nim` accepts `listName` parameter
-- Each list has independent feed cache and search pool
+- `getListTimeline()` in `src/editions.nim` merges the members' `tl:` sets at read time, so membership changes apply immediately

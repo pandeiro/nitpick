@@ -1,17 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-import asyncdispatch, strformat, logging, os
+import asyncdispatch, strformat, logging, os, json, options
 from net import Port
 from htmlgen import a
 import karax/[karaxdsl, vdom]
 
 import jester
 
-import types, config, prefs, formatters, redis_cache, http_pool, auth, apiutils, feed, bots
-import views/[general, about, timeline]
+import types, config, prefs, formatters, redis_cache, http_pool, auth, apiutils, editions, bots
+import views/[general, about, timeline, editions]
 import json_api
 import routes/[
   preferences, timeline, status, media, search, rss, list, debug,
-  unsupported, embed, resolver, router_utils, follow, pinned, stats]
+  unsupported, embed, resolver, router_utils, follow, pinned, stats, editions]
 
 const instancesUrl = "https://github.com/zedeus/nitter/wiki/Instances"
 const issuesUrl = "https://github.com/zedeus/nitter/issues"
@@ -52,7 +52,7 @@ waitFor initRedisPool(cfg)
 stdout.write &"Connected to Redis at {cfg.redisHost}:{cfg.redisPort}\n"
 stdout.flushFile
 
-asyncCheck startFeedRefresher(cfg.feedRefreshMinutes * 60)
+initEditions(cfg)
 
 createUnsupportedRouter(cfg)
 createResolverRouter(cfg)
@@ -67,6 +67,7 @@ createRssRouter(cfg)
 createDebugRouter(cfg)
 createFollowRouter(cfg)
 createStatsRouter(cfg)
+createEditionsRouter(cfg)
 
 settings:
   port = Port(cfg.port)
@@ -112,37 +113,7 @@ routes:
     let acceptJson = acceptJson()
     if acceptJson:
       let path = request.path
-      if path == "/":
-        let
-          listParam = @"list"
-          listName = if listParam.len > 0: listParam else: "default"
-          following = await getListMembers(listName)
-        if following.len > 0:
-          let feedData = await getListFeed(listName)
-          if feedData.isSome:
-            let f = feedData.get()
-            let latestIds = if f.tweetIds.len > 50: f.tweetIds[0..<50] else: f.tweetIds
-            let tweets = await getCachedTweets(latestIds)
-            var threads: seq[Tweets]
-            for t in tweets:
-              if not t.isNil:
-                threads.add @[t]
-            let timeline = Timeline(
-              content: threads,
-              beginning: true,
-              bottom: "",
-              query: Query(),
-              sampledCount: f.tweetIds.len,
-              followingCount: following.len,
-              lastUpdated: f.lastUpdated
-            )
-            respJson toJson(timeline)
-          else:
-            respJson emptyTimelineJson()
-        else:
-          respJson emptyTimelineJson()
-      
-      if path notin ["/stats"] and (path.startsWith("/@") or (path.len > 1 and path[1] != 'i' and '/' notin path[1..^1])):
+      if path notin ["/", "/stats", "/editions"] and not path.startsWith("/editions/") and (path.startsWith("/@") or (path.len > 1 and path[1] != 'i' and '/' notin path[1..^1])):
         blockCrawlersJson()
         let 
           name = if path.startsWith("/@"): path[2..^1] else: path[1..^1]
@@ -202,47 +173,39 @@ routes:
       prefs = requestPrefs()
       listParam = @"list"
       listName = if listParam.len > 0: listParam else: "default"
+      cursor = getCursor()
       following = await getListMembers(listName)
       lists = await getListNames()
-    if following.len > 0:
-      let feedData = await getListFeed(listName)
-      if feedData.isSome:
-        let f = feedData.get()
-        let latestIds = if f.tweetIds.len > 50: f.tweetIds[0..<50] else: f.tweetIds
-        let tweets = await getCachedTweets(latestIds)
-        var threads: seq[Tweets]
-        for t in tweets:
-          if not t.isNil:
-            threads.add @[t]
-        let timeline = Timeline(
-          content: threads,
-          beginning: true,
-          bottom: "",
-          query: Query(),
-          sampledCount: f.tweetIds.len,
-          followingCount: following.len,
-          lastUpdated: f.lastUpdated
-        )
-        if acceptJson:
-          respJson toJson(timeline)
+      edition = await latestEdition()
+      showOverview = listParam.len == 0 and cursor.len == 0 and edition.isSome
 
-        let tweetsVNode = renderTimelineTweets(timeline, prefs, "/", listName = listName)
-        let body = buildHtml(tdiv(class="timeline-container")):
-          tweetsVNode
-        if @"scroll".len > 0:
-          resp $body
-        else:
-          resp renderMain(body, request, cfg, prefs, listName = listName, lists = lists)
-      else:
-        # Feed not yet populated by background worker
-        if acceptJson:
-          respJson emptyTimelineJson()
-        resp renderMain(renderSearch(), request, cfg, prefs, listName = listName, lists = lists)
-    else:
-      if acceptJson:
-        respJson emptyTimelineJson()
+    if acceptJson:
+      var js = if following.len > 0: toJson(await getListTimeline(listName, cursor))
+               else: emptyTimelineJson()
+      if listParam.len == 0 and edition.isSome:
+        js["edition"] = %edition.get
+      respJson js
 
+    let newSince = if edition.isSome: edition.get.windowStart else: 0'i64
+    if following.len == 0 and not showOverview:
       resp renderMain(renderSearch(), request, cfg, prefs, listName = listName, lists = lists)
+
+    let timeline = if following.len > 0: await getListTimeline(listName, cursor)
+                   else: Timeline(beginning: true)
+    if @"scroll".len > 0:
+      resp $renderTimelineTweets(timeline, prefs, "/", listName = listName, newSince = newSince)
+
+    let overview =
+      if showOverview:
+        let e = edition.get
+        renderOverview(e, await editionTweets(e), nextEditionAt())
+      else: nil
+    let body = buildHtml(tdiv(class="timeline-container")):
+      if not overview.isNil:
+        overview
+      if following.len > 0:
+        renderTimelineTweets(timeline, prefs, "/", listName = listName, newSince = newSince)
+    resp renderMain(body, request, cfg, prefs, listName = listName, lists = lists)
 
   get "/about":
     resp renderMain(renderAbout(), request, cfg, requestPrefs())
@@ -261,6 +224,7 @@ routes:
   error Http404:
     resp Http404, showError("Page not found", cfg)
 
+  extend editions, ""
   extend timeline, ""
   extend rss, ""
   extend status, ""

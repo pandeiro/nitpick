@@ -1,6 +1,6 @@
 # Nitpick Editions — Spec
 
-**Status:** Draft for review · **Date:** 2026-12-27
+**Status:** Implemented (phases A–E; rollout per §11 pending) · **Date:** 2026-12-27
 **Supersedes:** `doc/RFC-feed-refresher.md` (15-minute background refresher), the feed parts of `doc/FEED_DESIGN.md`
 
 ## 1. Summary
@@ -398,10 +398,14 @@ network) that alerts on any non-200. The compose healthcheck (wget, from PR #4) 
 | Probe query unavailable or changed | `probeMode = off` is a full, working fallback |
 | An aggregator posts more than 60 tweets per edition | Flagged as capped in the overview; raise D12 if this happens often |
 | LLM outage or bad output | Edition publishes without topics; validation drops made-up IDs |
+| OpenCode Go says it is meant for coding-agent traffic and monitors for abuse | 3 small calls a day, identified with its own user agent and `x-opencode-session`; switch `baseUrl`/`model` to a pay-as-you-go provider if it becomes a problem |
 | An edition overruns its target | Published late; the overview shows the real publish time; the next start estimate learns from it |
 
-## 15. Open items for implementation
+## 15. Open items
 
-- The OpenCode Go base URL and API key (provided at implementation).
-- `UsersByRestIds` query ID, feature flags and batch limit (phase E).
-- uptime-kuma monitor setup on the server (§10).
+- **API key:** set `NITPICK_LLM_API_KEY` on the server, then `[LLM] enabled = true`. Base URL
+  `https://opencode.ai/inference/go/openai/v1` is taken from OpenCode's docs; untested with a real key.
+- **Probe:** query ID `ubfbnAM4qTlMTOYleYhXSg/UsersByRestIds` and its feature flags come from
+  public client code (twscrape, fa0311/TwitterInternalAPIDocument), not from a request of ours. Batches
+  are 50 IDs; the real limit and response shape are confirmed only by shadow mode (§11 step 4).
+- **uptime-kuma** monitor setup on the server (§10).

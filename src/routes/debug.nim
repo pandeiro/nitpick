@@ -2,29 +2,20 @@
 import json
 import jester
 import router_utils
-import ".."/[auth, types, redis_cache, feed]
+import ".."/[auth, types, redis_cache, editions]
 
 proc healthJson*(): JsonNode =
   result = getSessionPoolHealth()
-  result["feed_refresher"] = getRefresherHealth()
+  result["editions"] = editionsHealthJson()
 
 proc createDebugRouter*(cfg: Config) =
   router debug:
     get "/.health":
-      respJson(healthJson(), if refresherHealthy(): Http200 else: Http503)
+      respJson(healthJson(), if editionsHealthy(): Http200 else: Http503)
 
     get "/.sessions":
       cond cfg.enableDebug
       respJson getSessionPoolDebug()
-
-    get "/.feed":
-      cond cfg.enableDebug
-      respJson await getGlobalFeedDebug()
-
-    get "/.feed/clear":
-      cond cfg.enableDebug
-      await clearGlobalFeed()
-      resp "Feed cleared"
 
     get "/.following/clear":
       cond cfg.enableDebug

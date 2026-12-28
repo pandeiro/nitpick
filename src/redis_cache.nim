@@ -54,6 +54,8 @@ proc initRedisPool*(cfg: Config) {.async.} =
     await migrate("profileStats", "p:*")
     await migrate("userType", "p:*")
     await migrate("verifiedType", "p:*")
+    await migrate("editionsFeedCleanup", "nitpick:feed:*")
+    await migrate("editionsStatsCleanup", "nitpick:stats:*")
 
     pool.withAcquire(r):
       # optimize memory usage for user ID buckets
@@ -68,7 +70,11 @@ template uidKey(name: string): string = "pid:" & $(hash(name) div 1_000_000)
 template userKey(name: string): string = "p:" & name
 template listKey(l: List): string = "l:" & l.id
 template tweetKey(id: int64): string = "t:" & $id
-template globalFeedKey(): string = "nitpick:feed:global"
+template timelineKey(name: string): string = "tl:" & toLower(name)
+template userStateKey(name: string): string = "nitpick:user:" & toLower(name)
+template editionKey(id: string): string = "nitpick:edition:" & id
+template editionsKey(): string = "nitpick:editions"
+template editionLockKey(): string = "nitpick:edition:lock"
 
 proc get(query: string): Future[string] {.async.} =
   pool.withAcquire(r):
@@ -90,12 +96,13 @@ proc cache*(data: List) {.async.} =
 proc cache*(data: PhotoRail; name: string) {.async.} =
   await setEx("pr2:" & toLower(name), baseCacheTime * 2, compress(toFlatty(data)))
 
-proc cache*(data: User) {.async.} =
+proc cache*(data: User; ttl = baseCacheTime) {.async.} =
   if data.username.len == 0: return
   let name = toLower(data.username)
   await cacheUserId(name, data.id)
   pool.withAcquire(r):
-    dawait r.setEx(name.userKey, baseCacheTime, compress(toFlatty(data)))
+    if (await r.ttl(name.userKey)) <= ttl:
+      dawait r.setEx(name.userKey, ttl, compress(toFlatty(data)))
 
 proc cache*(data: Tweet; ttl = baseCacheTime) {.async.} =
   if data.isNil or data.id == 0: return
@@ -126,17 +133,24 @@ template deserialize(data, T) =
   except:
     echo "Decompression failed($#): '$#'" % [astToStr(T), data]
 
-proc getUserId*(username: string): Future[string] {.async.} =
+proc getUserId*(username: string; sessionId = 0'i64): Future[string] {.async.} =
   let name = toLower(username)
   pool.withAcquire(r):
     result = await r.hGet(name.uidKey, name)
     if result == redisNil:
-      let user = await getGraphUser(username)
+      let user = await getGraphUser(username, sessionId)
       if user.suspended:
         return "suspended"
       else:
         await all(cacheUserId(name, user.id), cache(user))
         return user.id
+
+proc getCachedUserId*(username: string): Future[string] {.async.} =
+  let name = toLower(username)
+  pool.withAcquire(r):
+    result = await r.hGet(name.uidKey, name)
+  if result == redisNil:
+    result.setLen 0
 
 proc getCachedUser*(username: string; fetch=true): Future[User] {.async.} =
   let prof = await get("p:" & toLower(username))
@@ -218,9 +232,6 @@ template listsKey(): string = "following:lists"
 template listKey(name: string): string = 
   if name == "default": "following:global"
   else: "following:list:" & name
-template listFeedKey(name: string): string =
-  if name == "default": globalFeedKey()
-  else: "nitpick:feed:list:" & name
 template pinnedIdsKey(): string = "pinned:ids"
 template pinnedTweetKey(tweetId: int64): string = "pinned:" & $tweetId
 
@@ -299,56 +310,6 @@ proc getFollowingList*(): Future[seq[string]] {.async.} =
       if m.len > 0:
         result.add(m)
 
-proc getGlobalFeed*(): Future[Option[GlobalFeed]] {.async.} =
-  ## Retrieves the current global feed metadata from Redis.
-  ## Key: nitpick:feed:global
-  ## Returns an Option containing tweet IDs, cursor, and sampled users.
-  let data = await get(globalFeedKey())
-  if data != redisNil and data.len > 0:
-    var feed: GlobalFeed
-    try:
-      feed = fromFlatty(uncompress(data), GlobalFeed)
-      return some(feed)
-    except:
-      echo "Decompressing global feed failed"
-  return none(GlobalFeed)
-
-proc updateGlobalFeed*(newTweets: seq[Tweet]) {.async.} =
-  ## Updates the global feed in Redis with newly fetched tweets.
-  let existing = await getGlobalFeed()
-  var feed: GlobalFeed
-
-  if existing.isSome:
-    feed = existing.get()
-
-  for t in newTweets:
-    if t.id notin feed.tweetIds:
-      feed.tweetIds.add t.id
-
-  if feed.tweetIds.len > 0:
-    feed.tweetIds.sort(SortOrder.Descending)
-    if feed.tweetIds.len > 1000:
-      feed.tweetIds.setLen(1000)
-
-  feed.lastUpdated = getTime().toUnix()
-
-  await setEx(globalFeedKey(), 3600, compress(toFlatty(feed)))
-
-proc getGlobalFeedDebug*(): Future[JsonNode] {.async.} =
-  let feed = await getGlobalFeed()
-  if feed.isSome:
-    let f = feed.get()
-    return %*{
-      "tweetIds": f.tweetIds,
-      "lastUpdated": f.lastUpdated
-    }
-  else:
-    return %*{}
-
-proc clearGlobalFeed*() {.async.} =
-  pool.withAcquire(r):
-    discard await r.del(globalFeedKey())
-
 proc getListNames*(): Future[seq[string]] {.async.} =
   pool.withAcquire(r):
     let names = await r.sMembers(listsKey())
@@ -368,7 +329,6 @@ proc deleteList*(name: string): Future[bool] {.async.} =
   pool.withAcquire(r):
     discard await r.sRem(listsKey(), name)
     discard await r.del(listKey(name))
-    discard await r.del(listFeedKey(name))
     result = true
 
 proc renameList*(oldName, newName: string): Future[bool] {.async.} =
@@ -383,7 +343,6 @@ proc renameList*(oldName, newName: string): Future[bool] {.async.} =
     discard await r.sRem(listsKey(), oldName)
     discard await r.sAdd(listsKey(), newName)
     discard await r.del(listKey(oldName))
-    discard await r.del(listFeedKey(oldName))
     result = true
 
 proc addToList*(name, username: string): Future[bool] {.async.} =
@@ -422,57 +381,73 @@ proc getUserLists*(username: string): Future[seq[string]] {.async.} =
     if inList:
       result.add(listName)
 
-proc getListFeed*(name: string): Future[Option[GlobalFeed]] {.async.} =
-  let data = await get(listFeedKey(name))
+proc storeUserTweets*(username: string; tweets: seq[Tweet]; retention: int) {.async.} =
+  let
+    key = username.timelineKey
+    cutoff = getTime().toUnix() - retention
+  for tweet in tweets:
+    if tweet.isNil or tweet.id == 0: continue
+    await cache(tweet, retention)
+    pool.withAcquire(r):
+      dawait r.zadd(key, tweet.time.toTime.toUnix.float, $tweet.id)
+  pool.withAcquire(r):
+    dawait r.zremrangebyscore(key, "-inf", "(" & $cutoff)
+
+proc getUserTimelineEntries*(username: string; maxScore: int64; limit: int;
+                             minScore = 0'i64): Future[seq[(int64, int64)]] {.async.} =
+  pool.withAcquire(r):
+    let items = await r.zrevrangebyscore(username.timelineKey, $maxScore, $minScore,
+                                         withScores=true, limit=true, limitCount=limit)
+    var i = 0
+    while i + 1 < items.len:
+      try:
+        result.add (parseFloat(items[i + 1]).int64, parseBiggestInt(items[i]).int64)
+      except ValueError:
+        discard
+      i += 2
+
+proc countUserTimeline*(username: string): Future[int] {.async.} =
+  pool.withAcquire(r):
+    result = await r.zcard(username.timelineKey)
+
+proc getUserState*(username: string): Future[Table[string, string]] {.async.} =
+  pool.withAcquire(r):
+    result = await r.hGetAll(username.userStateKey)
+
+proc setUserState*(username: string; fields: seq[(string, string)]) {.async.} =
+  if fields.len == 0: return
+  pool.withAcquire(r):
+    for (field, value) in fields:
+      dawait r.hSet(username.userStateKey, field, value)
+
+proc tryEditionLock*(ttl: int): Future[bool] {.async.} =
+  pool.withAcquire(r):
+    result = await r.setNX(editionLockKey(), $getTime().toUnix())
+    if result:
+      dawait r.expire(editionLockKey(), ttl)
+
+proc releaseEditionLock*() {.async.} =
+  pool.withAcquire(r):
+    dawait r.del(editionLockKey())
+
+proc saveEdition*(id, data: string; publishedAt: int64; retention: int) {.async.} =
+  pool.withAcquire(r):
+    dawait r.setEx(id.editionKey, retention + 24 * 60 * 60, compress(data))
+    dawait r.zadd(editionsKey(), publishedAt.float, id)
+    dawait r.zremrangebyscore(editionsKey(), "-inf", "(" & $(publishedAt - retention))
+
+proc getEditionData*(id: string): Future[string] {.async.} =
+  let data = await get(id.editionKey)
   if data != redisNil and data.len > 0:
-    var feed: GlobalFeed
-    try:
-      feed = fromFlatty(uncompress(data), GlobalFeed)
-      return some(feed)
-    except:
-      echo "Decompressing list feed failed"
-  return none(GlobalFeed)
+    try: result = uncompress(data)
+    except: discard
 
-proc updateListFeed*(name: string; newTweets: seq[Tweet]) {.async.} =
-  let existing = await getListFeed(name)
-  var feed: GlobalFeed
-
-  if existing.isSome:
-    feed = existing.get()
-
-  for t in newTweets:
-    if t.id notin feed.tweetIds:
-      feed.tweetIds.add t.id
-
-  if feed.tweetIds.len > 0:
-    feed.tweetIds.sort(SortOrder.Descending)
-    if feed.tweetIds.len > 1000:
-      feed.tweetIds.setLen(1000)
-
-  feed.lastUpdated = getTime().toUnix()
-
-  await setEx(listFeedKey(name), feedCacheTime, compress(toFlatty(feed)))
-
-proc clearListFeed*(name: string) {.async.} =
+proc getEditionIds*(limit: int): Future[seq[string]] {.async.} =
   pool.withAcquire(r):
-    discard await r.del(listFeedKey(name))
-
-proc incrStatsCounter*(key: string; count: int = 1): Future[int] {.async.} =
-  pool.withAcquire(r):
-    result = await r.incrBy(key, count)
-    dawait r.expire(key, 7200)
-
-proc getStatsCounters*(): Future[JsonNode] {.async.} =
-  pool.withAcquire(r):
-    let
-      ingested = await r.get("nitpick:stats:ingested")
-      refreshes = await r.get("nitpick:stats:refreshes")
-      errors = await r.get("nitpick:stats:errors")
-    result = %*{
-      "ingested": (if ingested != redisNil: ingested.parseInt else: 0),
-      "refreshes": (if refreshes != redisNil: refreshes.parseInt else: 0),
-      "errors": (if errors != redisNil: errors.parseInt else: 0)
-    }
+    let ids = await r.zrevrange(editionsKey(), "0", $(limit - 1))
+    for id in ids:
+      if id.len > 0:
+        result.add id
 
 proc clearFollowingList*() {.async.} =
   pool.withAcquire(r):
