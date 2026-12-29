@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-import asyncdispatch, httpclient, strutils, sequtils, sugar, logging
+import asyncdispatch, httpclient, strutils, sequtils, sugar, logging, tables
 import packedjson
 import types, query, formatters, consts, apiutils, parser
 import experimental/parser as newParser
@@ -24,7 +24,7 @@ proc mediaUrl(id: string; cursor: string): ApiReq =
     oauth: apiUrl(graphUserMediaV2, restIdVars % [id, cursor])
   )
 
-proc userTweetsUrl(id: string; cursor: string): ApiReq =
+proc userTweetsUrl*(id: string; cursor: string): ApiReq =
   result = ApiReq(
     # cookie: apiUrl(graphUserTweets, userTweetsVars % [id, cursor], userTweetsFieldToggles),
     oauth: apiUrl(graphUserTweetsV2, restIdVars % [id, cursor])
@@ -47,17 +47,35 @@ proc tweetDetailUrl(id: string; cursor: string): ApiReq =
     oauth: apiUrl(graphTweet, tweetVars % [id, cursor])
   )
 
-proc userUrl(username: string): ApiReq =
+proc userUrl*(username: string): ApiReq =
   let cookieVars = """{"screen_name":"$1","withGrokTranslatedBio":false}""" % username
   result = ApiReq(
     cookie: apiUrl(graphUser, cookieVars, tweetDetailFieldToggles),
     oauth: apiUrl(graphUserV2, """{"screen_name": "$1"}""" % username)
   )
 
-proc getGraphUser*(username: string): Future[User] {.async.} =
+proc getGraphUser*(username: string; sessionId = 0'i64): Future[User] {.async.} =
   if username.len == 0: return
-  let js = await fetchRaw(userUrl(username))
+  let js = await fetchRaw(userUrl(username), sessionId)
   result = parseGraphUser(js)
+
+proc usersByIdsUrl*(ids: seq[string]): ApiReq =
+  let url = ApiUrl(endpoint: graphUsersByRestIds, params: @[
+    ("variables", """{"userIds":[$1]}""" % ids.mapIt("\"" & it & "\"").join(",")),
+    ("features", usersByIdsFeatures)
+  ])
+  ApiReq(cookie: url, oauth: url)
+
+proc getUsersStatusCounts*(ids: seq[string]; sessionId = 0'i64): Future[Table[string, int]] {.async.} =
+  if ids.len == 0: return
+  let js = await fetch(usersByIdsUrl(ids), sessionId)
+  for u in js{"data", "users"}:
+    let
+      res = u{"result"}
+      id = res{"rest_id"}.getStr
+      count = res{"legacy", "statuses_count"}
+    if id.len > 0 and count.kind == JInt:
+      result[id] = count.getInt
 
 proc getGraphUserById*(id: string): Future[User] {.async.} =
   if id.len == 0 or id.any(c => not c.isDigit): return
@@ -66,7 +84,8 @@ proc getGraphUserById*(id: string): Future[User] {.async.} =
     js = await fetchRaw(url)
   result = parseGraphUser(js)
 
-proc getGraphUserTweets*(id: string; kind: TimelineKind; after=""; name=""): Future[Profile] {.async.} =
+proc getGraphUserTweets*(id: string; kind: TimelineKind; after=""; name="";
+                         sessionId = 0'i64): Future[Profile] {.async.} =
   if id.len == 0: return
   if name.len > 0:
     info "[twitter] Fetching profile timeline for user '", name, "' (", id, ") kind: ", kind
@@ -78,7 +97,7 @@ proc getGraphUserTweets*(id: string; kind: TimelineKind; after=""; name=""): Fut
       of TimelineKind.tweets: userTweetsUrl(id, cursor)
       of TimelineKind.replies: userTweetsAndRepliesUrl(id, cursor)
       of TimelineKind.media: mediaUrl(id, cursor)
-    js = await fetch(url)
+    js = await fetch(url, sessionId)
   result = parseGraphTimeline(js, after)
 
 proc getGraphListTweets*(id: string; after=""): Future[Timeline] {.async.} =

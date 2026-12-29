@@ -178,3 +178,90 @@
     padding: 1em 0.75em;
   }
 }
+
+.edition-overview-container {
+  background-color: var(--bg_panel);
+  margin-bottom: 10px;
+  padding: 12px 15px;
+}
+
+.edition-overview {
+  summary {
+    cursor: pointer;
+    font-weight: bold;
+  }
+
+  h3 {
+    font-size: 15px;
+    font-weight: 600;
+    margin: 12px 0 6px;
+    color: var(--accent);
+  }
+
+  ul {
+    margin: 4px 0 0;
+    padding-left: 18px;
+  }
+
+  p {
+    margin: 2px 0 4px;
+  }
+}
+
+.edition-title {
+  color: var(--accent);
+}
+
+.edition-span,
+.edition-meta,
+.edition-health,
+.edition-next,
+.edition-likes,
+.edition-continuing {
+  color: var(--grey);
+  font-size: 14px;
+}
+
+.edition-meta {
+  margin-top: 6px;
+}
+
+.edition-section {
+  margin-top: 8px;
+}
+
+.edition-list {
+  margin-top: 6px;
+}
+
+.edition-list-name {
+  font-weight: bold;
+}
+
+.edition-topic {
+  margin-bottom: 8px;
+}
+
+.edition-chip {
+  display: inline-block;
+  margin-right: 6px;
+  font-size: 13px;
+}
+
+.edition-status-partial,
+.edition-status-failed {
+  color: var(--accent_dark);
+}
+
+.edition-next {
+  margin-top: 8px;
+}
+
+.timeline-item.edition-new {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.timeline-live-more {
+  padding: 12px;
+  text-align: center;
+}

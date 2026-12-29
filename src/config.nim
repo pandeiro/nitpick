@@ -7,6 +7,7 @@ proc get*[T](config: parseCfg.Config; section, key: string; default: T): T =
   if val.len == 0: return default
 
   when T is int: parseInt(val)
+  elif T is float: parseFloat(val)
   elif T is bool: parseBool(val)
   elif T is string: val
 
@@ -52,7 +53,29 @@ proc getConfig*(path: string): (Config, parseCfg.Config) =
     apiProxy: cfg.get("Config", "apiProxy", ""),
     disableTid: cfg.get("Config", "disableTid", false),
     maxConcurrentReqs: cfg.get("Config", "maxConcurrentReqs", 2),
-    feedRefreshMinutes: cfg.get("Config", "feedRefreshMinutes", 5)
+
+    # Editions
+    editionsEnabled: cfg.get("Editions", "enabled", false),
+    editionTimes: cfg.get("Editions", "times", "08:30,12:00,18:00"),
+    editionBufferMinutes: cfg.get("Editions", "bufferMinutes", 5),
+    editionJitterMinutes: cfg.get("Editions", "jitterMinutes", 8),
+    editionMinGapSeconds: cfg.get("Editions", "minGapSeconds", 15),
+    editionMaxGapSeconds: cfg.get("Editions", "maxGapSeconds", 40),
+    editionPaceMultiplier: cfg.get("Editions", "paceMultiplier", 1.0),
+    editionActiveSessions: cfg.get("Editions", "activeSessions", 0),
+    editionMaxPages: cfg.get("Editions", "maxPages", 3),
+    editionRetentionDays: cfg.get("Editions", "retentionDays", 7),
+    editionProbeMode: cfg.get("Editions", "probeMode", "off"),
+    editionAdminToken: cfg.get("Editions", "adminToken", ""),
+
+    # LLM
+    llmEnabled: cfg.get("LLM", "enabled", false),
+    llmBaseUrl: cfg.get("LLM", "baseUrl", "https://opencode.ai/inference/go/openai/v1"),
+    llmModel: cfg.get("LLM", "model", "deepseek-v4.1-flash"),
+    llmApiKey: getEnv("NITPICK_LLM_API_KEY"),
+    llmMaxInputTokens: cfg.get("LLM", "maxInputTokens", 40000),
+    llmTimeoutSeconds: cfg.get("LLM", "timeoutSeconds", 60),
+    llmIncludePreviousSummary: cfg.get("LLM", "includePreviousSummary", true)
   )
 
   return (conf, cfg)

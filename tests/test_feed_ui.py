@@ -17,7 +17,6 @@ class TestFeedUI(BaseTestCase):
         """
         # 1. Clear state
         self.open_nitter(".following/clear")
-        self.open_nitter(".feed/clear")
 
         # 2. Follow jack
         self.open_nitter("jack")
@@ -36,7 +35,6 @@ class TestFeedUI(BaseTestCase):
         """
         # 1. Clear state
         self.open_nitter(".following/clear")
-        self.open_nitter(".feed/clear")
 
         # 2. Enable infinite scroll
         self.open_nitter("settings")
@@ -65,7 +63,6 @@ class TestFeedUI(BaseTestCase):
         Verifies that the feed is visible on the Home Page if users are followed.
         """
         # 1. Unfollow everyone (clear state)
-        self.open_nitter(".feed/clear")
         self.open_nitter(".following/clear")
         
         # 2. Go to home page - should see search bar

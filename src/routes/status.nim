@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-import asyncdispatch, strutils, sequtils, uri, options, sugar
+import asyncdispatch, strutils, sequtils, uri, options, sugar, json
 
-import jester, karax/vdom
+import jester, karax/[karaxdsl, vdom]
 
 import router_utils
 import ".."/[types, formatters, api, redis_cache, json_api, bots]
@@ -43,7 +43,21 @@ proc createStatusRouter*(cfg: Config) =
           resp Http404, ""
         resp $renderReplies(replies, prefs, getPath())
 
-      let conv = await getTweet(id, getCursor())
+      let
+        cursor = getCursor()
+        numericId = try: parseBiggestInt(id).int64
+                    except ValueError: 0'i64
+      if numericId <= 0:
+        resp Http404, showError("Invalid tweet ID", cfg)
+      var stored: Tweet
+      if cursor.len == 0 and @"live".len == 0:
+        stored = await getCachedTweet(numericId, fetch=false)
+      let fromStore = not stored.isNil and stored.id != 0
+      var conv: Conversation
+      if fromStore:
+        conv = Conversation(tweet: stored, replies: Result[Chain](beginning: true))
+      else:
+        conv = await getTweet(id, cursor)
 
       if conv == nil or conv.tweet == nil or conv.tweet.id == 0:
         var error = "Tweet not found"
@@ -60,7 +74,11 @@ proc createStatusRouter*(cfg: Config) =
       let acceptJson = acceptJson()
 
       if acceptJson:
-        respJson(toJson(conv))
+        var js = toJson(conv)
+        if fromStore:
+          js["stored"] = %true
+          js["live_url"] = %("/" & @"name" & "/status/" & id & "?live=1")
+        respJson(js)
       else:
         let
           title = pageTitle(conv.tweet)
@@ -85,6 +103,12 @@ proc createStatusRouter*(cfg: Config) =
             images = @[card.video.get().thumb]
 
         let html = renderConversation(conv, prefs, getPath() & "#m")
+        if fromStore:
+          let liveLink = "/" & @"name" & "/status/" & id & "?live=1"
+          let more = buildHtml(nav(class="timeline-live-more")):
+            a(href=liveLink):
+              text "Load replies"
+          html.add more
         resp renderMain(html, request, cfg, prefs, title, desc, ogTitle,
                         images=images, video=video)
 

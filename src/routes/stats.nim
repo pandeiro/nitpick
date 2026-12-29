@@ -2,45 +2,41 @@
 import asyncdispatch, json, times, options
 import jester
 import router_utils
-import ".."/[types, redis_cache, auth, feed]
+import ".."/[types, redis_cache, auth, editions]
 import ../views/[general, stats]
 
 proc collectFeedStats(): Future[JsonNode] {.async.} =
   let
     listNames = await getListNames()
-    followingCount = (await getListMembers("default")).len
+    edition = await latestEdition()
+    lastEdition = if edition.isSome: $fromUnix(edition.get.publishedAt).local
+                  else: "never"
   var
-    totalTweets = 0
     listsJson = newJArray()
-    lastUpdated = ""
+    counted: seq[string]
+    totalTweets = 0
+    followingCount = 0
 
   for name in listNames:
-    let feedData = await getListFeed(name)
+    let members = await getListMembers(name)
     var tweets = 0
-    var updated = ""
-    if feedData.isSome:
-      let f = feedData.get()
-      tweets = f.tweetIds.len
-      totalTweets += tweets
-      updated = if f.lastUpdated > 0:
-                  $fromUnix(f.lastUpdated).utc()
-                else:
-                  "never"
-    else:
-      updated = "never"
+    for m in members:
+      let n = await countUserTimeline(m)
+      tweets += n
+      if m notin counted:
+        counted.add m
+        totalTweets += n
     listsJson.add(%*{
       "name": name,
-      "members": (await getListMembers(name)).len,
-      "tweets": tweets,
-      "lastUpdated": updated
+      "members": members.len,
+      "tweets": tweets
     })
-    if name == "default":
-      lastUpdated = updated
+  followingCount = counted.len
 
   result = %*{
     "tweetCount": totalTweets,
     "followingCount": followingCount,
-    "lastUpdated": lastUpdated,
+    "lastEdition": lastEdition,
     "lists": listsJson
   }
 
@@ -49,14 +45,11 @@ template respStats*(cfg: Config) =
     prefs = requestPrefs()
     feedStats = await collectFeedStats()
     poolHealth = getSessionPoolHealth()
-    counters = await getStatsCounters()
-    skipCounters = getSkipCountersJson()
   let statsJson = %*{
     "feed": feedStats,
     "sessions": poolHealth{"sessions"},
     "requests": poolHealth{"requests"},
-    "counters": counters,
-    "skipCounters": skipCounters
+    "editions": editionsHealthJson()
   }
   let html = renderStats(statsJson)
   resp renderMain(html, request, cfg, prefs, "Stats")

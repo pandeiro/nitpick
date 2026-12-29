@@ -1,5 +1,59 @@
 # Changelog
 
+## [2026-12-28] — Fix "Load more" on list feeds and misread timeline fields
+
+### Problem
+
+`views/timeline.nim` and `views/search.nim` were compiled with a different
+memory layout for `Option[Tweet]` than the rest of the app. Arguments passed
+after `pinned` to `renderTimelineTweets` were read from the wrong place:
+`listName` arrived empty, so "Load more" on a list feed linked back to the
+default feed. Tweet fields after `retweet` (such as `pinned`, `replyId`,
+`threadId`) were read at the wrong offsets in those two views.
+
+### Change
+
+- Declare the `pinned` parameter as `Option[Tweet]` explicitly, so every
+  module uses the same layout.
+- CI compiles to C and fails if any struct is laid out differently in two
+  modules (`tools/check_c_layouts.py`).
+
+## [2026-12-27] — Nitpick Editions: three scheduled fetches a day instead of polling
+
+### Problem
+
+The 15-minute refresher sent about 13,600 timeline requests a day from one
+session, in bursts, and stored each list's feed as an expiring list of IDs.
+When that session was restricted, every feed went blank, list membership
+changes waited for the next fetch, and feeds stopped paging after 50 tweets.
+
+### Change
+
+- **Editions** (`src/editions.nim`): editions are ready by 8:30 AM, 12:00 PM
+  and 6:00 PM New York time. Each run starts early enough to finish in time,
+  with a random offset. Every session fetches its own share of accounts, one
+  request every 15–40 s. Accounts are paged back to the last stored tweet,
+  at most 3 pages. A session with 3 failures in a row is benched and its
+  accounts move to the others. Nothing is fetched at startup, and the
+  scheduler only runs with `[Editions] enabled = true`.
+- **Storage:** each account's tweets are kept in `tl:<user>` for 7 days. List
+  feeds are merged from their members when read, with real pagination, so
+  membership changes apply immediately.
+- **Home overview:** edition header, per-list counts and top tweets, busiest
+  accounts, fetch health, and an LLM "Talked about" section. The overview
+  collapses per browser until the next edition. Past editions are at
+  `/editions`.
+- **Fewer live calls:** tweet and profile pages use stored data when they
+  have it ("Load replies" / "Load more" fetch live). RSS is off in the
+  example config.
+- **Probe:** optional batch post-count check (`probeMode = shadow | filter`)
+  to skip accounts that haven't posted.
+- **`/.health`:** reports each session and the last edition. It returns 503
+  when the last edition failed, an edition is more than an hour overdue, or
+  every session is benched.
+- **Removed:** the 15-minute refresher, `nitpick:feed:*` keys,
+  `feedRefreshMinutes`, `/.feed` and `/.feed/clear`.
+
 ## [2026-12-26] — Detect a restricted session instead of silently blanking feeds
 
 ### Problem

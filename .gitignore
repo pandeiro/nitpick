@@ -15,3 +15,5 @@ sessions.json*
 dump.rdb
 /.nimble
 mise.toml
+
+.worktrees/

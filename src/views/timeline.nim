@@ -35,6 +35,11 @@ proc renderMore*(query: Query; cursor: string; focus=""; listName = "default"): 
     a(href=(&"?{getQuery(query)}cursor={encodeUrl(cursor, usePlus=false)}{listParam}{focus}")):
       text "Load more"
 
+proc renderLiveMore*(href: string): VNode =
+  buildHtml(nav(class="timeline-live-more")):
+    a(href=href):
+      text "Load older (live)"
+
 proc renderNoMore(): VNode =
   buildHtml(footer(class="timeline-footer")):
     h2(class="timeline-end"):
@@ -100,7 +105,8 @@ proc renderFeedHeader*(results: Timeline; listName = "default"): VNode =
       text "console.log('[feed:" & displayName & "] Showing tweets from " & $results.sampledCount & "/" & $results.followingCount & " followed users. Last updated: " & formatTime(results.lastUpdated) & "');"
 
 proc renderTimelineTweets*(results: Timeline; prefs: Prefs; path: string;
-                           pinned=none(Tweet); listName = "default"): VNode =
+                           pinned: Option[Tweet] = none(Tweet); listName = "default";
+                           newIds: seq[int64] = @[]): VNode =
   buildHtml(tdiv(class="timeline")):
     if results.followingCount > 0:
       renderFeedHeader(results, listName)
@@ -131,7 +137,7 @@ proc renderTimelineTweets*(results: Timeline; prefs: Prefs; path: string;
 
           if retweetId != 0 and tweet.retweet.isSome:
             retweets &= retweetId
-          renderTweet(tweet, prefs, path)
+          renderTweet(tweet, prefs, path, class=(if tweet.id in newIds: "edition-new " else: ""))
         else:
           renderThread(thread, prefs, path)
 
